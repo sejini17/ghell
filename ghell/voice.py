@@ -1,6 +1,8 @@
 """5층 음성 입출력. 녹음/재생은 이 기기의 PipeWire(pw-record)와 mpv, 인식/합성은 클라우드.
 
 공급자(설정 [voice] stt / tts)
+- local       : 이 기기에서 오픈소스 모델로 처리(sherpa-onnx: Zipformer 한국어 인식, Supertonic 3 합성).
+                인터넷·API 키 불필요. 기본값. 설치는 scripts/install-voice.sh
 - google-free : 키 없이 쓰는 구글 웹 음성 엔드포인트. 개인용 시험에는 충분하지만 공식 API가 아니라
                 언제든 막힐 수 있고 배포용으로는 부적합하다.
 - openai      : OpenAI 호환 API(키 필요, base_url 변경 가능). 배포 시 권장.
@@ -70,10 +72,44 @@ def _to_flac16k(path):
     return out
 
 
+# ---------- 로컬 엔진(venv 하위 프로세스, 모델은 프로세스당 한 번만 적재) ----------
+
+_local = None
+
+
+def _local_call(req):
+    global _local
+    v = _vcfg()
+    if _local is None or _local.poll() is not None:
+        py = config.expand(v["local_venv"]) / "bin" / "python"
+        if not py.exists():
+            raise RuntimeError("로컬 음성 엔진이 없습니다. scripts/install-voice.sh 를 먼저 실행하세요")
+        root = Path(__file__).resolve().parent.parent
+        env = dict(os.environ, PYTHONPATH=str(root),
+                   GHELL_VOICE_MODELS=str(config.expand(v["local_models_dir"])),
+                   GHELL_VOICE_THREADS=str(v["local_threads"]),
+                   GHELL_TTS_SPEAKER=str(v["local_tts_speaker"]),
+                   GHELL_TTS_SPEED=str(v["local_tts_speed"]),
+                   GHELL_TTS_LANG=v["language"][:2])
+        _local = subprocess.Popen([str(py), "-m", "ghell.local_voice", "serve"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
+    _local.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
+    _local.stdin.flush()
+    line = _local.stdout.readline()
+    if not line:
+        raise RuntimeError("로컬 음성 엔진이 응답 없이 종료됐습니다")
+    res = json.loads(line)
+    if "error" in res:
+        raise RuntimeError(f"로컬 음성 엔진 오류: {res['error']}")
+    return res
+
+
 # ---------- 인식(STT) ----------
 
 def transcribe(path):
     v = _vcfg()
+    if v["stt"] == "local":
+        return _local_call({"op": "stt", "path": str(path)})["text"]
     if v["stt"] == "google-free":
         return _stt_google(path, v)
     if v["stt"] == "openai":
@@ -162,11 +198,15 @@ def _chunks(text, n=180):
 
 
 def synthesize(text):
-    """텍스트 → mp3 파일 경로 목록."""
+    """텍스트 → 오디오 파일 경로 목록."""
     v = _vcfg()
     text = speech_text(text)
     if not text or v["tts"] == "none":
         return []
+    if v["tts"] == "local":
+        f = _tmp(".wav")
+        _local_call({"op": "tts", "text": text, "path": str(f)})
+        return [f]
     if v["tts"] == "google-free":
         files = []
         for c in _chunks(text):

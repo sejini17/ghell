@@ -208,6 +208,8 @@ def cmd_doctor(a):
         "재생": shutil.which(cfg["voice"]["player_command"][0]) or "없음",
         "ffmpeg": shutil.which("ffmpeg") or "없음",
         "음성 공급자": f"stt={cfg['voice']['stt']} tts={cfg['voice']['tts']}",
+        "로컬 음성": ("설치됨" if (config.expand(cfg['voice']['local_venv']) / "bin" / "python").exists()
+                  else "없음(scripts/install-voice.sh)"),
         "카탈로그": catalog.stats().get("built_at") or "아직 안 만듦(ghell catalog build)",
     }
     for k, v in checks.items():

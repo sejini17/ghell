@@ -53,9 +53,15 @@ DEFAULTS = {
         "log_output_chars": 400,
     },
     "voice": {
-        # 음성 인식(stt)·합성(tts) 공급자: google-free | openai | none
-        "stt": "google-free",
-        "tts": "google-free",
+        # 음성 인식(stt)·합성(tts) 공급자: local | google-free | openai | none
+        # local = 이 기기에서 오픈소스 모델로 처리(sherpa-onnx, scripts/install-voice.sh로 설치)
+        "stt": "local",
+        "tts": "local",
+        "local_venv": "~/.local/share/ghell/venv",
+        "local_models_dir": "~/.local/share/ghell/models",
+        "local_tts_speaker": 0,     # Supertonic 화자 번호 0~9
+        "local_tts_speed": 1.0,
+        "local_threads": 4,
         "language": "ko-KR",
         "openai_base_url": "https://api.openai.com/v1",
         "openai_api_key_env": "OPENAI_API_KEY",

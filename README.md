@@ -18,7 +18,7 @@ CachyOS 위에 올리는 **에이전트 쉘** 첫 프로토타입. 자연어(글
 ```
 
 `bin/`을 PATH에 넣거나 `ln -s ~/git/ghell/bin/ask ~/.local/bin/ask` 하면 `ask "질문"` 한 줄로 부를 수 있다.
-외부 파이썬 패키지는 쓰지 않는다(표준 라이브러리 + 기기에 이미 있는 pw-record, mpv, ffmpeg).
+본체는 외부 파이썬 패키지를 쓰지 않는다(표준 라이브러리 + 기기에 이미 있는 pw-record, mpv, ffmpeg). 로컬 음성 엔진만 전용 venv에 따로 설치한다.
 
 ## 구조
 
@@ -58,7 +58,11 @@ CachyOS 위에 올리는 **에이전트 쉘** 첫 프로토타입. 자연어(글
 
 ### 음성 공급자
 
-- `google-free`(기본): 키 없이 쓰는 구글 웹 음성 엔드포인트. 개인 시험용으로는 바로 되지만 공식 API가 아니어서
+- `local`(기본): 이 기기에서 오픈소스 모델로 처리. 인터넷과 API 키가 필요 없다.
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 위에서 인식은 Zipformer 한국어(int8),
+  합성은 Supertonic 3(int8, 화자 10명 `local_tts_speaker`)을 쓴다. 4코어 CPU에서 합성 약 0.5배속, 인식 1초 미만.
+  `scripts/install-voice.sh`가 사용자 폴더에 venv와 모델(약 210MB)을 받는다(sudo·시스템 패키지 불필요).
+- `google-free`: 키 없이 쓰는 구글 웹 음성 엔드포인트. 개인 시험용으로는 바로 되지만 공식 API가 아니어서
   언제든 막힐 수 있고, 다른 사람에게 배포할 때 쓰면 안 된다.
 - `openai`: OpenAI 호환 API(`openai_base_url`, 키는 `OPENAI_API_KEY` 등 환경변수). 배포용으로 권장.
 - `none`: 끔.
@@ -74,5 +78,5 @@ ghell voice-test                     # 마이크 없이 합성→인식 왕복 �
 
 - 변경 전 btrfs/snapper 스냅샷과 한 번에 되돌리기(설계 2단계)
 - 침묵 감지 녹음, 호출어("궬아"), 데스크톱 알림
-- 로컬 모델 두뇌, 오프라인 음성(whisper.cpp/piper)
+- 로컬 모델 두뇌
 - 기본 쉘 교체(설계 3단계)
