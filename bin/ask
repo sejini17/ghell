@@ -1,0 +1,4 @@
+#!/bin/sh
+# 저장소 어디에 있든 동작하도록 자기 위치 기준으로 패키지를 찾는다.
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -c 'import sys; from ghell.cli import ask_main; sys.exit(ask_main())' "$@"

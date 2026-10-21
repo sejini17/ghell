@@ -1,0 +1,109 @@
+"""설정 로딩.
+
+저장소에는 기기·개인 정보가 하나도 들어가지 않는다. 경로, 개인정보, 모델/음성 공급자는
+전부 사용자 설정 파일(기본 ~/.config/ghell/config.toml, $GHELL_CONFIG로 변경)에서 읽고,
+없으면 아래 DEFAULTS를 쓴다. 다른 사람에게 배포할 때는 config.example.toml만 복사하면 된다.
+"""
+
+import copy
+import os
+import tomllib
+from pathlib import Path
+
+DEFAULTS = {
+    "user": {
+        # 사람 이름 같은 개인정보는 기본값이 없다. 비워두면 프롬프트에 넣지 않는다.
+        "name": "",
+        "language": "ko",
+    },
+    "paths": {
+        "data_dir": "~/.local/share/ghell",
+        # rea 실행 파일. PATH에 있으면 이름만, 아니면 절대경로.
+        "rea_bin": "rea",
+        # 카탈로그의 "자주 쓰는 프로그램"을 고를 때 참고할 셸 기록. []이면 읽지 않는다.
+        "history_files": ["~/.zsh_history", "~/.bash_history"],
+    },
+    "catalog": {
+        "history_top": 60,       # 셸 기록에서 뽑을 상위 명령 수
+        "rea_provider": "kuna",  # rea 정적 분석 공급자
+        "rea_timeout": 60,
+        "workers": 4,
+    },
+    "brain": {
+        # 두뇌 교체 지점. 지금은 claude-code(클라우드)만 구현.
+        "provider": "claude-code",
+        "command": "claude",
+        "model": "",             # 비우면 CLI 기본 모델
+        "max_turns": 12,
+    },
+    "policy": {
+        # sys_read가 절대 읽지 않는 경로(접두어)와 파일명 패턴.
+        "deny_paths": [
+            "~/.ssh", "~/.gnupg", "~/.claude", "~/.config/ghell",
+            "~/.local/share/keyrings", "~/.mozilla", "~/.config/google-chrome",
+            "~/.config/chromium", "/etc/shadow", "/etc/gshadow", "/etc/sudoers",
+        ],
+        "deny_names": [
+            ".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",
+            "*credentials*", "*secret*", "*token*", "*.kdbx", "*sessions.json",
+        ],
+        "timeout": 20,
+        "max_output": 20000,
+        # 실행 로그에 출력 앞부분을 몇 글자 남길지(0이면 안 남김).
+        "log_output_chars": 400,
+    },
+    "voice": {
+        # 음성 인식(stt)·합성(tts) 공급자: google-free | openai | none
+        "stt": "google-free",
+        "tts": "google-free",
+        "language": "ko-KR",
+        "openai_base_url": "https://api.openai.com/v1",
+        "openai_api_key_env": "OPENAI_API_KEY",
+        "openai_stt_model": "gpt-4o-mini-transcribe",
+        "openai_tts_model": "gpt-4o-mini-tts",
+        "openai_tts_voice": "alloy",
+        "record_command": ["pw-record", "--rate", "16000", "--channels", "1",
+                           "--format", "s16"],
+        "player_command": ["mpv", "--no-video", "--really-quiet"],
+        "max_record_seconds": 30,
+    },
+}
+
+
+def _merge(base, over):
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def config_path():
+    return Path(os.environ.get("GHELL_CONFIG", "~/.config/ghell/config.toml")).expanduser()
+
+
+_cache = None
+
+
+def load():
+    global _cache
+    if _cache is not None:
+        return _cache
+    cfg = copy.deepcopy(DEFAULTS)
+    p = config_path()
+    if p.exists():
+        with open(p, "rb") as f:
+            _merge(cfg, tomllib.load(f))
+    _cache = cfg
+    return cfg
+
+
+def expand(p):
+    return Path(os.path.expandvars(str(p))).expanduser()
+
+
+def data_dir():
+    d = expand(load()["paths"]["data_dir"])
+    d.mkdir(parents=True, exist_ok=True)
+    return d

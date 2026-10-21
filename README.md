@@ -1,0 +1,78 @@
+# 궬 (Ghell)
+
+CachyOS 위에 올리는 **에이전트 쉘** 첫 프로토타입. 자연어(글 또는 말)로 물으면 에이전트가 이 기기를 직접
+조회해서 답하고, 기기를 바꾸는 일은 제안만 한 뒤 사용자가 승인해야 실행한다.
+
+설계 초안: "AI 에이전트 쉘 OS 설계 초안" 문서의 0단계(기기 지도) + 1단계(읽기 전용 에이전트) + 음성 입출력.
+
+## 빠른 시작
+
+```sh
+~/git/ghell/bin/ghell doctor          # 구성 점검
+~/git/ghell/bin/ghell catalog build   # 도구 카탈로그 만들기(약 25초)
+~/git/ghell/bin/ask "디스크 왜 찼어?"
+~/git/ghell/bin/ask -v                # 말로 묻고(Enter로 녹음 끝) 음성으로 답 듣기
+~/git/ghell/bin/ask -s "부팅 왜 느려?" # 글로 묻고 음성으로 답 듣기
+~/git/ghell/bin/ghell listen          # 음성 대화 모드("그만"이라고 하면 끝)
+~/git/ghell/bin/ghell log             # 오늘 실행 로그
+```
+
+`bin/`을 PATH에 넣거나 `ln -s ~/git/ghell/bin/ask ~/.local/bin/ask` 하면 `ask "질문"` 한 줄로 부를 수 있다.
+외부 파이썬 패키지는 쓰지 않는다(표준 라이브러리 + 기기에 이미 있는 pw-record, mpv, ffmpeg).
+
+## 구조
+
+| 층 | 파일 | 하는 일 |
+|---|---|---|
+| 5. 인터페이스 | `ghell/cli.py`, `ghell/voice.py` | `ask`, 음성 녹음→인식→답→합성→재생, 승인 화면 |
+| 4. 에이전트 코어 | `ghell/brain.py` | 두뇌 교체 지점. 지금은 `claude` CLI(클라우드)를 내장 도구 없이 agent-sh 도구만 쥐여서 실행 |
+| 3. 도구 카탈로그 | `ghell/catalog.py` | pacman, whatis/man, systemd, rea(문서 없는 바이너리 정적 분석)로 SQLite+FTS5 카탈로그 생성 |
+| 2. 정책 | `ghell/policy.py` | 조회 허용 목록, 쓰기 옵션 차단, 개인 파일 경로 차단, 변경 위험도 분류 |
+| 1. 실행·로그 | `ghell/sysexec.py`, `ghell/logbook.py` | 셸 없이 argv/파이프 실행, 모든 호출을 JSONL로 기록 |
+
+`ghell/mcp_server.py`가 agent-sh MCP 서버(stdio)다. 도구는 넷이다.
+
+- `catalog_search`, `catalog_describe`: 이 기기에서 쓸 수 있는 프로그램·서비스 찾기
+- `sys_read`: 조회 명령 즉시 실행(파이프는 단계별 argv 배열로)
+- `sys_propose`: 변경 명령을 제안으로만 기록. `ask`가 대화 끝에 하나씩 승인을 묻고, 승인한 것만 실행한다.
+  삭제처럼 되돌리기 어려운 명령은 `yes`를 직접 입력해야 한다.
+
+다른 MCP 클라이언트에서도 쓸 수 있다: `python3 -m ghell.mcp_server` (작업 폴더를 저장소 루트로, 또는 `PYTHONPATH` 지정).
+
+## 실행 로그
+
+`~/.local/share/ghell/logs/YYYY-MM-DD.jsonl`, 한 줄에 한 건. 필드: `ts`, `session`, `actor`(user/agent/ghell),
+`action`(ask, sys_read, sys_propose, approve, reject, execute, answer…), `why`(에이전트가 적은 이유), `args`, `status`,
+`exit_code`, `ms`, `output_head`(출력 앞부분, 설정으로 끌 수 있음).
+
+## 설정과 배포
+
+저장소에는 기기 경로나 개인정보가 없다. 전부 `~/.config/ghell/config.toml`(또는 `$GHELL_CONFIG`)에서 덮어쓴다.
+`config.example.toml`에 모든 키와 기본값이 있다.
+
+- `[user]` 이름(비워두면 프롬프트에 안 넣음), 언어
+- `[paths]` 데이터 폴더, rea 경로, 카탈로그가 참고할 셸 기록 파일(`[]`이면 읽지 않음. 명령 이름만 집계하고 인자는 저장 안 함)
+- `[brain]` 두뇌 공급자/명령/모델
+- `[policy]` 읽지 않을 경로·파일명 패턴, 시간 제한, 로그에 남길 출력 길이
+- `[voice]` 인식·합성 공급자, 녹음/재생 명령
+
+### 음성 공급자
+
+- `google-free`(기본): 키 없이 쓰는 구글 웹 음성 엔드포인트. 개인 시험용으로는 바로 되지만 공식 API가 아니어서
+  언제든 막힐 수 있고, 다른 사람에게 배포할 때 쓰면 안 된다.
+- `openai`: OpenAI 호환 API(`openai_base_url`, 키는 `OPENAI_API_KEY` 등 환경변수). 배포용으로 권장.
+- `none`: 끔.
+
+## 테스트
+
+```sh
+python3 -m unittest discover tests   # 정책(허용/차단) 회귀 테스트
+ghell voice-test                     # 마이크 없이 합성→인식 왕복 확인
+```
+
+## 아직 없는 것(다음 단계)
+
+- 변경 전 btrfs/snapper 스냅샷과 한 번에 되돌리기(설계 2단계)
+- 침묵 감지 녹음, 호출어("궬아"), 데스크톱 알림
+- 로컬 모델 두뇌, 오프라인 음성(whisper.cpp/piper)
+- 기본 쉘 교체(설계 3단계)
