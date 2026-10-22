@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import brain, catalog, config, logbook, policy, proposals, sysexec
+from . import auth, brain, catalog, config, logbook, policy, proposals, selfpatch, sysexec
 
 STATIC = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -30,6 +30,9 @@ STATUS_CMDS = {
     "failed": [["systemctl", "list-units", "--failed", "--no-legend", "--plain"]],
     "load": [["uptime"]],
 }
+
+
+_admin_chats = {}  # 궬 세션 -> claude 세션 uuid(관리자 대화를 이어 가기 위함)
 
 
 def _new_session():
@@ -81,6 +84,9 @@ class Handler(BaseHTTPRequestHandler):
             return login
         return None
 
+    def _is_admin(self):
+        return auth.valid(self.headers.get("X-Ghell-Admin", ""))
+
     def _via(self):
         u = self._remote_user()
         return f"remote:{u}" if u else "web"
@@ -105,6 +111,14 @@ class Handler(BaseHTTPRequestHandler):
             s = catalog.stats()
             s.pop("focus_names", None)
             return self._send(200, s)
+        if u.path == "/api/admin/whoami":
+            return self._send(200, {"user": auth.system_user(), "admin": self._is_admin()})
+        if u.path.startswith("/api/admin/"):
+            if not self._is_admin():
+                return self._send(401, {"error": "관리자 잠금이 풀려 있지 않습니다"})
+            if u.path == "/api/admin/status":
+                return self._send(200, selfpatch.status())
+            return self._send(404, {"error": "없는 경로"})
         if u.path == "/api/proposals":
             return self._send(200, proposals.load(q.get("session", "")))
         if u.path == "/api/config":
@@ -119,11 +133,39 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "토큰이 맞지 않습니다"})
         if u.path == "/api/ask":
             return self._ask(self._json())
+        if u.path == "/api/admin/login":
+            tok, why = auth.login(self._json().get("password", ""))
+            logbook.write("user", "admin_login", "", session="admin", ok=bool(tok), via=self._via())
+            return self._send(200 if tok else 401, {"token": tok, "user": auth.system_user()} if tok else {"error": why})
+        if u.path.startswith("/api/admin/"):
+            if not self._is_admin():
+                return self._send(401, {"error": "관리자 잠금이 풀려 있지 않습니다"})
+            d = self._json() if u.path != "/api/admin/ask" else None
+            if u.path == "/api/admin/ask":
+                return self._ask(self._json(), admin=True)
+            if u.path == "/api/admin/commit":
+                return self._send(200, selfpatch.commit(d.get("message", "")))
+            if u.path == "/api/admin/revert":
+                return self._send(200, selfpatch.revert())
+            if u.path == "/api/admin/logout":
+                auth.logout(self.headers.get("X-Ghell-Admin", ""))
+                return self._send(200, {"ok": True})
+            if u.path == "/api/admin/restart":
+                self._send(200, {"ok": True})
+                logbook.write("user", "restart", "", session="admin", via=self._via())
+                threading.Timer(0.5, _restart).start()
+                return
+            return self._send(404, {"error": "없는 경로"})
         if u.path.startswith("/api/proposals/"):
             parts = u.path.split("/")  # /api/proposals/<id>/<approve|reject>
             if len(parts) == 5:
                 d = self._json()
-                if parts[4] == "approve":
+                pr = proposals.get(d.get("session", ""), parts[3])
+                if pr and pr.get("kind") == "patch" and not self._is_admin():
+                    return self._send(401, {"error": "궬 수정안은 관리자만 적용할 수 있습니다"})
+                if parts[4] == "approve" and pr and pr.get("kind") == "patch":
+                    r = selfpatch.apply(d.get("session", ""), parts[3], via=self._via())
+                elif parts[4] == "approve":
                     r = proposals.approve_captured(d.get("session", ""), parts[3], via=self._via())
                 elif parts[4] == "reject":
                     r = proposals.reject(d.get("session", ""), parts[3])
@@ -155,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
         logbook.write("ghell", "status", "시스템 창 새로고침", session="gui")
         return out
 
-    def _ask(self, d):
+    def _ask(self, d, admin=False):
         question = (d.get("question") or "").strip()
         if not question:
             return self._send(400, {"error": "질문이 비어 있습니다"})
@@ -175,10 +217,16 @@ class Handler(BaseHTTPRequestHandler):
                     pass
 
         emit("session", {"session": session})
-        logbook.write("user", "ask", "", session=session, question=question, via=self._via())
+        logbook.write("user", "admin_ask" if admin else "ask", "", session=session, question=question, via=self._via())
         try:
+            kw = {}
+            if admin:
+                cs = _admin_chats.get(session)
+                kw = {"admin": True, "claude_session": cs or str(uuid.uuid4()), "resume": bool(cs)}
             answer, info = brain.ask(question, session, voice=bool(d.get("voice")),
-                                     on_step=lambda n, i: emit("step", {"name": n, "input": i}))
+                                     on_step=lambda n, i: emit("step", {"name": n, "input": i}), **kw)
+            if admin:
+                _admin_chats[session] = kw["claude_session"]
             logbook.write("agent", "answer", "", session=session, answer=answer, **info)
             emit("answer", {"text": answer, "info": info})
             emit("proposals", proposals.load(session))
@@ -218,6 +266,17 @@ class Handler(BaseHTTPRequestHandler):
         for x in files:
             x.unlink(missing_ok=True)
         self._send(200, data, "audio/wav" if f.suffix == ".wav" else "audio/mpeg")
+
+
+def _restart():
+    """궬 서버 다시 시작: systemd 사용자 서비스면 systemctl로, 아니면 같은 명령으로 자기 자신을 다시 실행."""
+    import os
+    import sys
+    if os.environ.get("INVOCATION_ID"):
+        subprocess.Popen(["systemctl", "--user", "restart", "ghell-gui.service"], start_new_session=True)
+    else:
+        _state_file().unlink(missing_ok=True)
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
 
 def _state_file():

@@ -13,7 +13,7 @@ import os
 import sys
 import uuid
 
-from . import catalog, config, logbook, policy, proposals, sysexec
+from . import catalog, config, logbook, policy, proposals, selfpatch, sysexec
 
 WHY = {"type": "string", "description": "이 호출을 하는 이유(실행 로그에 남음). 한국어 한 문장."}
 ARGV = {"type": "array", "items": {"type": "string"}, "minItems": 1}
@@ -63,6 +63,25 @@ def _log_out(text):
     return text[:n] if n else ""
 
 
+# 관리자 모드(GHELL_MODE=admin)에서만 보이는 도구
+ADMIN_TOOLS = [
+    {
+        "name": "ghell_patch",
+        "description": "궬 자신의 소스(저장소 안 파일)에 대한 수정안을 하나 제안한다. 파일은 바뀌지 않고, 사용자가 관리자 창에서 "
+                       "diff를 보고 '적용'을 눌러야 바뀐다. old는 파일에 정확히 한 번 나오는 원문(앞뒤 문맥 포함), new는 바꿀 내용. "
+                       "새 파일이면 old를 빈 문자열로. 한 수정안에는 한 가지 변경만 담고, 여러 곳이면 여러 번 부른다.",
+        "inputSchema": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "저장소 기준 상대경로, 예: ghell/web/app.js"},
+            "old": {"type": "string"}, "new": {"type": "string"}, "why": WHY},
+            "required": ["path", "old", "new", "why"]},
+    },
+]
+
+
+def tool_list():
+    return TOOLS + (ADMIN_TOOLS if os.environ.get("GHELL_MODE") == "admin" else [])
+
+
 def call(name, args):
     why = args.get("why", "")
     session = os.environ.get("GHELL_SESSION", "")
@@ -80,6 +99,13 @@ def call(name, args):
                     raise policy.Denied("command 또는 pipeline이 필요합니다")
                 res = sysexec.run_read(pipeline)
                 status, payload = "ok", res
+            elif name == "ghell_patch" and os.environ.get("GHELL_MODE") == "admin":
+                diff = selfpatch.make(args["path"], args.get("old", ""), args["new"])
+                prop = {"id": uuid.uuid4().hex[:8], "kind": "patch", "path": args["path"], "old": args.get("old", ""),
+                        "new": args["new"], "why": why, "diff": diff, "risk": "change"}
+                proposals.add(session, prop)
+                status, payload = "proposed", {"proposal_id": prop["id"], "diff_lines": diff.count("\n"),
+                                               "note": "아직 적용되지 않았습니다. 사용자가 관리자 창에서 적용 여부를 고릅니다."}
             elif name == "sys_propose":
                 argv = args["command"]
                 risk = policy.classify_change(argv)
@@ -93,12 +119,14 @@ def call(name, args):
                     "note": "실행되지 않았습니다. 대화가 끝나면 사용자에게 승인을 묻습니다. 답변에서 이 제안을 짧게 설명하세요."}
             else:
                 return {"error": f"알 수 없는 도구 {name}"}, True
+        except selfpatch.PatchError as e:
+            status, payload = "denied", {"denied": str(e)}
         except policy.Denied as e:
             status, payload = "denied", {"denied": str(e)}
         except Exception as e:  # 서버가 죽지 않게
             status, payload = "error", {"error": f"{type(e).__name__}: {e}"}
     out = json.dumps(payload, ensure_ascii=False)
-    logbook.write("agent", name, why, session=session, args={k: v for k, v in args.items() if k != "why"},
+    logbook.write("agent", name, why, session=session, args={k: (v[:300] if isinstance(v, str) else v) for k, v in args.items() if k != "why"},
                   status=status, ms=t.ms,
                   exit_code=payload.get("exit_code") if isinstance(payload, dict) else None,
                   output_head=_log_out(payload["stdout"]) if status == "ok" and name == "sys_read" else None)
@@ -122,7 +150,7 @@ def main():
                       "capabilities": {"tools": {}},
                       "serverInfo": {"name": "agent-sh", "version": "0.1.0"}}
         elif method == "tools/list":
-            result = {"tools": TOOLS}
+            result = {"tools": tool_list()}
         elif method == "tools/call":
             p = msg.get("params", {})
             text, is_err = call(p.get("name"), p.get("arguments") or {})

@@ -21,8 +21,9 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
+let ADMIN = sessionStorage.getItem("ghell-admin") || "";
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { ...(TOKEN ? { "X-Ghell-Token": TOKEN } : {}), ...(opts.headers || {}) } });
+  const r = await fetch(path, { ...opts, headers: { ...(TOKEN ? { "X-Ghell-Token": TOKEN } : {}), ...(ADMIN ? { "X-Ghell-Admin": ADMIN } : {}), ...(opts.headers || {}) } });
   if (r.status === 403) throw new Error("접속 권한이 없습니다.");
   return r;
 }
@@ -79,6 +80,7 @@ const APPS = {
   system: { title: "시스템", icon: "i-gauge", w: 520, h: 520, make: makeSystem },
   log: { title: "실행 기록", icon: "i-scroll", w: 760, h: 480, make: makeLog },
   tools: { title: "도구", icon: "i-tools", w: 680, h: 520, make: makeTools },
+  admin: { title: "관리자", icon: "i-term", w: 820, h: 640, make: makeAdmin },
 };
 const wins = {};
 let z = 10;
@@ -213,14 +215,18 @@ function toast(msg) {
 }
 
 // ---------- 앱: 궬(대화) ----------
-function makeChat(body) {
+function makeChat(body, _arg, opt = {}) {
+  const admin = !!opt.admin;
   let session = null;
   let busy = false;
   const log = h("div", { class: "chat-log", "aria-live": "polite" });
   const suggestions = ["디스크 왜 찼어?", "부팅이 왜 느려?", "실패한 서비스 있어?", "메모리 제일 많이 쓰는 프로그램은?"];
+  if (admin) suggestions.splice(0, 4, "궬 구조를 설명해 줘", "채팅창에서 할 수 있는 일을 늘리려면?", "실행 기록 창에 검색을 넣어 줘", "TODO.md에서 다음에 할 일은?");
   const empty = h("div", { class: "chat-empty" },
-    h("p", {}, "이 기기에 대해 물어보세요. 궬이 직접 조회해서 답합니다."),
-    h("p", {}, "설치나 설정 변경이 필요하면 먼저 제안하고, 승인하실 때만 실행합니다."),
+    h("p", {}, admin ? "궬 자체를 고치는 창입니다. 궬이 코드를 읽고 수정안을 내면, 변경 내역을 보고 적용할지 고르세요."
+                     : "이 기기에 대해 물어보세요. 궬이 직접 조회해서 답합니다."),
+    h("p", {}, admin ? "적용하면 문법 검사와 테스트가 바로 돌고, 저장하기 전까지는 언제든 되돌릴 수 있습니다."
+                     : "설치나 설정 변경이 필요하면 먼저 제안하고, 승인하실 때만 실행합니다."),
     h("div", { class: "suggest" }, suggestions.map((s) => h("button", { class: "chip", onclick: () => ask(s) }, s))));
   log.append(empty);
   const ta = h("textarea", { rows: 1, placeholder: "궬에게 묻기", "aria-label": "질문" });
@@ -229,7 +235,8 @@ function makeChat(body) {
   const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, ta, mic, send);
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
   ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
-  body.append(h("div", { class: "chat" }, log, form));
+  const repoBar = admin ? opt.repoBar : null;
+  body.append(h("div", { class: "chat" }, log, repoBar, form));
   setTimeout(() => ta.focus(), 30);
 
   async function ask(question, opts = {}) {
@@ -246,7 +253,8 @@ function makeChat(body) {
     log.scrollTop = log.scrollHeight;
     const wantVoice = !!opts.voice || voiceOut;
     try {
-      const r = await postJSON("/api/ask", { question, session, voice: wantVoice });
+      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice });
+      if (r.status === 401) { opt.onLocked?.(); throw new Error("관리자 잠금이 풀려 있지 않습니다."); }
       const reader = r.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
@@ -290,7 +298,31 @@ function makeChat(body) {
     return h("div", { class: "step" }, h("span", { class: "tool" }, label), h("code", {}, what), input.why ? h("span", { class: "why" }, input.why) : null);
   }
 
+  function patchEl(p) {
+    const box = h("div", { class: "prop patch" },
+      h("div", { class: "risk" }, "궬 수정안"),
+      h("div", { class: "path" }, p.path),
+      h("div", { class: "why" }, p.why),
+      diffEl(p.diff));
+    const ok = h("button", { class: "btn", onclick: () => decide("approve") }, "적용");
+    const no = h("button", { class: "btn ghost", onclick: () => decide("reject") }, "거절");
+    const acts = h("div", { class: "acts" }, ok, no);
+    box.append(acts);
+    async function decide(act) {
+      ok.disabled = no.disabled = true;
+      const d = await (await postJSON(`/api/proposals/${p.id}/${act}`, { session })).json();
+      if (act === "reject") { acts.replaceChildren(h("span", { class: "why" }, "거절했습니다.")); return; }
+      if (d.error || !d.applied) { acts.replaceChildren(h("span", { class: "err" }, d.error || "적용하지 못했습니다.")); return; }
+      acts.replaceChildren(h("span", { class: "why" }, d.checks_ok ? "적용했습니다. 검사를 모두 통과했습니다." : "적용했지만 검사에 실패한 항목이 있습니다."));
+      box.append(h("div", { class: "checks" }, d.checks.map((c) =>
+        h("div", { class: c.ok ? "ok" : "bad" }, `${c.ok ? "통과" : "실패"}  ${c.name}`, !c.ok && c.output ? h("pre", {}, c.output) : null))));
+      opt.onChanged?.();
+    }
+    return box;
+  }
+
   function propEl(p) {
+    if (p.kind === "patch") return patchEl(p);
     const hard = p.risk === "destructive";
     const box = h("div", { class: `prop ${p.risk}` },
       h("div", { class: "risk" }, `승인이 필요한 ${RISK_KO[p.risk] || p.risk} 명령`),
@@ -316,6 +348,101 @@ function makeChat(body) {
   }
 
   return { ask, onopen: (q) => q && ask(q) };
+}
+
+function diffEl(diff) {
+  const pre = h("pre", { class: "diff" });
+  for (const line of (diff || "").split("\n")) {
+    const cls = line.startsWith("+++") || line.startsWith("---") ? "f" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : "";
+    pre.append(h("span", { class: cls }, line + "\n"));
+  }
+  return pre;
+}
+
+// ---------- 앱: 관리자(궬 자체 수정) ----------
+function makeAdmin(body) {
+  const root = h("div", { class: "admin-root" });
+  body.append(root);
+  let user = "";
+
+  async function start() {
+    const who = await getJSON("/api/admin/whoami");
+    user = who.user;
+    who.admin ? unlocked() : locked();
+  }
+
+  function locked(msg) {
+    ADMIN = ""; sessionStorage.removeItem("ghell-admin");
+    const pw = h("input", { type: "password", autocomplete: "current-password", "aria-label": `${user} 암호` });
+    const err = h("p", { class: "err" }, msg || "");
+    const form = h("form", { class: "lock", onsubmit: async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      const r = await postJSON("/api/admin/login", { password: pw.value });
+      const d = await r.json();
+      btn.disabled = false;
+      if (!d.token) { err.textContent = d.error; pw.select(); return; }
+      ADMIN = d.token; sessionStorage.setItem("ghell-admin", ADMIN);
+      unlocked();
+    } },
+      h("h3", {}, "관리자 잠금"),
+      h("p", {}, `궬을 고치려면 이 기기 사용자 ${user}의 로그인 암호를 입력하세요. 암호는 확인에만 쓰고 저장하지 않습니다.`),
+      h("label", {}, `${user} 암호`, pw), err);
+    const btn = h("button", { class: "btn", type: "submit" }, "잠금 풀기");
+    form.append(btn);
+    root.replaceChildren(form);
+    setTimeout(() => pw.focus(), 30);
+  }
+
+  function unlocked() {
+    const count = h("span", { class: "repo-count" });
+    const diffBox = h("div", { class: "repo-diff", hidden: true });
+    const showBtn = h("button", { class: "btn ghost", onclick: () => { diffBox.hidden = !diffBox.hidden; } }, "변경 보기");
+    const saveBtn = h("button", { class: "btn", onclick: save }, "저장");
+    const revertBtn = h("button", { class: "btn ghost", onclick: revert }, "되돌리기");
+    const restartBtn = h("button", { class: "btn ghost", onclick: restart }, "궬 다시 시작");
+    const lockBtn = h("button", { class: "btn ghost", onclick: async () => { await postJSON("/api/admin/logout", {}); locked(); } }, "잠그기");
+    const repoBar = h("div", { class: "repo-bar" },
+      h("div", { class: "repo-row" }, count, h("span", { style: "flex:1" }), showBtn, saveBtn, revertBtn, restartBtn, lockBtn), diffBox);
+    root.replaceChildren();
+    const chat = makeChat(root, null, { admin: true, repoBar, onChanged: refresh, onLocked: () => locked("잠금이 만료되었습니다. 다시 입력하세요.") });
+    async function refresh() {
+      const r = await api("/api/admin/status");
+      if (r.status === 401) return locked("잠금이 만료되었습니다. 다시 입력하세요.");
+      const st = await r.json();
+      const n = st.files.length;
+      count.textContent = n ? `저장 안 한 변경 ${n}개` : "저장 안 한 변경 없음";
+      saveBtn.disabled = revertBtn.disabled = showBtn.disabled = !n;
+      diffBox.replaceChildren(n ? diffEl(st.diff) : "");
+      if (!n) diffBox.hidden = true;
+    }
+    async function save() {
+      const message = prompt("저장 메모(커밋 메시지)", "관리자 창에서 궬 수정");
+      if (message == null) return;
+      const d = await (await postJSON("/api/admin/commit", { message })).json();
+      toast(d.ok ? (d.pushed ? "저장하고 GitHub에도 올렸습니다." : "저장했습니다. GitHub에 올리지는 못했습니다.") : d.output);
+      refresh();
+    }
+    async function revert() {
+      if (!confirm("저장 안 한 변경을 모두 되돌릴까요? (git stash에 보관되어 나중에 되살릴 수 있습니다)")) return;
+      const d = await (await postJSON("/api/admin/revert", {})).json();
+      toast(d.ok ? "되돌렸습니다." : d.output);
+      refresh();
+    }
+    async function restart() {
+      await postJSON("/api/admin/restart", {});
+      toast("궬을 다시 시작합니다. 잠시 뒤 새로고침됩니다.");
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try { if ((await fetch("/shell.svg", { cache: "no-store" })).ok && i > 1) { location.reload(); return; } } catch {}
+      }
+    }
+    refresh();
+    return chat;
+  }
+
+  start();
+  return { onopen: () => {} };
 }
 
 // ---------- 앱: 시스템(모델 없이 바로 조회) ----------

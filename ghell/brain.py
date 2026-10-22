@@ -34,11 +34,11 @@ def system_prompt(voice=False):
     return "\n".join(lines)
 
 
-def _mcp_config(session):
+def _mcp_config(session, admin=False):
     root = Path(__file__).resolve().parent.parent
     cfg = {"mcpServers": {"agent-sh": {
         "type": "stdio", "command": sys.executable, "args": ["-m", "ghell.mcp_server"],
-        "env": {"PYTHONPATH": str(root), "GHELL_SESSION": session,
+        "env": {"PYTHONPATH": str(root), "GHELL_SESSION": session, "GHELL_MODE": "admin" if admin else "user",
                 **({"GHELL_CONFIG": os.environ["GHELL_CONFIG"]} if "GHELL_CONFIG" in os.environ else {})},
     }}}
     p = config.data_dir() / "run" / f"mcp-{session}.json"
@@ -47,23 +47,63 @@ def _mcp_config(session):
     return p
 
 
-def ask(question, session, voice=False, on_step=None):
+REPO = Path(__file__).resolve().parent.parent
+
+
+def admin_prompt():
+    return "\n".join([
+        "당신은 '궬(Ghell)'의 관리자 모드입니다. 이 기기의 주인이 궬 자체를 고치거나 넓히려고 이 창을 씁니다.",
+        f"궬 소스 저장소는 {REPO} 이고 작업 폴더도 여기입니다. 구조는 README.md, 할 일은 TODO.md에 있습니다.",
+        "할 수 있는 일:",
+        "- Read/Glob/Grep으로 파일 읽기(개인 키·토큰 폴더는 막혀 있음), sys_read로 기기 조회.",
+        "- 궬 소스를 고칠 때는 ghell_patch로 수정안을 제안합니다. 파일은 사용자가 diff를 보고 '적용'을 눌러야 바뀌고,",
+        "  적용하면 문법 검사와 테스트가 자동으로 돌아갑니다. 직접 파일을 쓰거나 명령을 실행할 수는 없습니다.",
+        "- 저장소 밖을 바꾸는 일(패키지 설치, 시스템 설정, 서비스 재시작)은 sys_propose로 제안합니다.",
+        "규칙:",
+        "- 수정 전에 관련 파일을 읽고, 주변 코드 스타일을 따릅니다. 수정안은 작게, 한 가지씩.",
+        "- policy.py의 안전장치를 풀거나 넓히는 수정은 무엇이 위험해지는지 먼저 설명하고, 사용자가 동의한 뒤에만 제안합니다.",
+        "- 서버 코드(.py)를 고치면 적용 후 '궬 다시 시작'을 눌러야 반영되고, 화면 파일(ghell/web/)은 새로고침이면 된다고 알려 줍니다.",
+        "- 답은 한국어로, 어떤 수정안을 몇 개 냈는지와 이유를 짧게.",
+    ])
+
+
+def _admin_read_denies():
+    return [f"Read(/{config.expand(d)}/**)" for d in config.load()["policy"]["deny_paths"]]
+
+
+def ask(question, session, voice=False, on_step=None, admin=False, claude_session=None, resume=False):
+    """admin=True면 관리자 모드(코드 읽기 + 수정안 제안). claude_session(uuid)을 주면 대화를 이어 간다."""
     b = config.load()["brain"]
     if b["provider"] != "claude-code":
         raise SystemExit(f"두뇌 공급자 '{b['provider']}' 는 아직 구현되지 않았습니다")
-    mcp = _mcp_config(session)
+    mcp = _mcp_config(session, admin)
+    names = TOOL_NAMES + (["ghell_patch"] if admin else [])
+    mcp_tools = [f"mcp__agent-sh__{t}" for t in names]
     argv = [b["command"], "-p", question,
             "--output-format", "stream-json", "--verbose",
-            "--mcp-config", str(mcp), "--strict-mcp-config",
-            "--tools", "", "--setting-sources", "",
-            "--allowedTools", *[f"mcp__agent-sh__{t}" for t in TOOL_NAMES],
-            "--system-prompt", system_prompt(voice),
-            "--max-turns", str(b["max_turns"]),
-            "--no-session-persistence"]
-    if b.get("model"):
-        argv += ["--model", b["model"]]
+            "--mcp-config", str(mcp), "--strict-mcp-config", "--setting-sources", ""]
+    if admin:
+        # 쓰기·실행 도구는 주지 않는다. 읽기만 하고, 고치는 건 ghell_patch 제안 → 사람이 적용.
+        argv += ["--tools", "Read,Glob,Grep", "--permission-mode", "dontAsk",
+                 "--allowedTools", *mcp_tools, "Read", "Glob", "Grep",
+                 "--disallowedTools", *_admin_read_denies(),
+                 "--system-prompt", admin_prompt(),
+                 "--max-turns", str(b.get("admin_max_turns", 30))]
+        cwd = REPO
+    else:
+        argv += ["--tools", "", "--allowedTools", *mcp_tools,
+                 "--system-prompt", system_prompt(voice),
+                 "--max-turns", str(b["max_turns"])]
+        cwd = config.data_dir()
+    if claude_session:
+        argv += ["--resume", claude_session] if resume else ["--session-id", claude_session]
+    else:
+        argv += ["--no-session-persistence"]
+    model = (b.get("admin_model") if admin else None) or b.get("model")
+    if model:
+        argv += ["--model", model]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            stdin=subprocess.DEVNULL, cwd=str(config.data_dir()))
+                            stdin=subprocess.DEVNULL, cwd=str(cwd))
     answer, info = "", {}
     for line in proc.stdout:
         try:
