@@ -149,6 +149,43 @@ def _btrfs(args):
     return "btrfs 는 조회 하위 명령(filesystem df/usage, subvolume list 등)만 허용됩니다"
 
 
+def _rea(args):
+    """rea는 리버스 엔지니어링 도구라 런타임 관측(frida)·갱신(update)·MCP 같은 위험한 하위명령이 많다.
+    그래서 파일을 실행하지 않고 문자열만 찾는 `rea search <로컬 경로>` 하나만, 알려진 옵션만 허용한다."""
+    if not args or args[0] != "search":
+        return "rea 는 'rea search <경로> ...'(정적 읽기)만 조회로 실행합니다"
+    takes_value = {"--pattern", "--mode", "--provider", "--format", "--token-limit", "--token-offset"}
+    prov = config.load()["catalog"]["rea_provider"]
+    pos, seen_provider, i = [], False, 1
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name not in takes_value:
+                return f"rea 옵션 {name} 은(는) 조회 허용 목록에 없습니다 (허용: {', '.join(sorted(takes_value))})"
+            if not eq:
+                i += 1
+                if i >= len(args):
+                    return f"rea 옵션 {name} 에 값이 필요합니다"
+                val = args[i]
+            if name == "--provider":
+                seen_provider = True
+                if val != prov:
+                    return f"rea 공급자는 설정값({prov})만 쓸 수 있습니다"
+        elif a.startswith("-"):
+            return f"rea 옵션 {a} 은(는) 허용되지 않습니다"
+        else:
+            pos.append(a)
+        i += 1
+    if len(pos) != 1:
+        return "rea search 는 읽을 경로 하나가 필요합니다"
+    if "://" in pos[0] or not os.path.exists(pos[0]):
+        return "rea search 는 이 기기에 있는 파일·폴더만 읽습니다(URL 불가)"
+    if not seen_provider:
+        return f"rea search 는 --provider {prov} 와 함께만 실행합니다"
+    return None
+
+
 # 프로그램 → 검사 함수. 여기 없는 프로그램은 전부 '변경'으로 분류된다.
 READ_RULES = {
     # 시스템 상태
@@ -187,6 +224,8 @@ READ_RULES = {
     # 컨테이너·파일시스템
     "docker": _docker, "snapper": _subcommands({"list", "list-configs", "status", "diff"}),
     "btrfs": _btrfs,
+    # 바이너리 정적 분석(문서 없는 프로그램의 옵션·문자열 찾기)
+    "rea": _rea,
 }
 
 # uniq는 두 번째 위치 인자가 출력 파일이라 따로 막는다.
@@ -239,7 +278,7 @@ def _deny_hit(arg, recursive=False):
 
 
 def _reads_recursively(prog, args):
-    if prog == "rg":
+    if prog in ("rg", "rea"):  # rea search 는 폴더를 주면 안쪽을 훑는다
         return True
     if prog == "grep":
         return any(a in ("-r", "-R", "--recursive", "--dereference-recursive")

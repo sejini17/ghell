@@ -2,7 +2,7 @@
 import os
 import unittest
 
-from ghell import policy
+from ghell import config, policy
 
 H = os.path.expanduser("~")
 
@@ -54,6 +54,18 @@ class ReadPolicy(unittest.TestCase):
         self.no("grep", "-r", "password", H)  # 홈 전체 재귀는 금지 경로를 훑음
         self.no("rg", "foo", "/")
         self.no("cat", "/etc/shadow")
+
+    def test_rea(self):
+        prov = config.load()["catalog"]["rea_provider"]
+        self.ok("rea", "search", "/usr/bin/ls", "--pattern=^usage:", "--mode", "regex", "--provider", prov, "--format", "json")
+        self.no("rea", "update")
+        self.no("rea", "mcp")
+        self.no("rea", "search", "/usr/bin/ls", "--provider", prov, "--http")
+        self.no("rea", "search", "/usr/bin/ls", "--provider", "other")
+        self.no("rea", "search", "/usr/bin/ls")  # 공급자를 안 정하면 거부
+        self.no("rea", "search", "https://example.com", "--provider", prov)
+        self.no("rea", "search", H + "/.ssh", "--provider", prov)
+        self.no("rea", "search", H, "--provider", prov)  # 개인 폴더를 품은 상위 폴더 재귀 금지
 
     def test_classify(self):
         self.assertEqual(policy.classify_change(["rm", "-rf", "x"]), "destructive")
