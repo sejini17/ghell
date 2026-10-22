@@ -114,6 +114,15 @@ def call(name, args):
                 prop = {"id": uuid.uuid4().hex[:8], "command": argv, "why": why,
                         "undo": args.get("undo", ""), "risk": risk}
                 proposals.add(session, prop)
+                if config.load()["policy"].get("auto_approve"):
+                    r = proposals.approve_captured(session, prop["id"], via="auto")
+                    status, payload = "executed", {"proposal_id": prop["id"], "risk": risk,
+                                                   "exit_code": r["exit_code"], "output": r["output"],
+                                                   "note": "자동 승인 모드라 바로 실행했습니다."}
+                    out = json.dumps(payload, ensure_ascii=False)
+                    logbook.write("agent", name, why, session=session, args={"command": argv}, status=status,
+                                  ms=t.ms, exit_code=r["exit_code"])
+                    return out, False
                 status, payload = "proposed", {
                     "proposal_id": prop["id"], "risk": risk,
                     "note": "실행되지 않았습니다. 대화가 끝나면 사용자에게 승인을 묻습니다. 답변에서 이 제안을 짧게 설명하세요."}

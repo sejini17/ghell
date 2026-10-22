@@ -47,6 +47,9 @@ DEFAULTS = {
             ".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",
             "*credentials*", "*secret*", "*token*", "*.kdbx", "*sessions.json",
         ],
+        # true면 sys_propose 제안을 승인 없이 바로 실행한다(모든 변경 명령, rm 등 포함). 기본은 꺼짐.
+        # 실행 결과는 에이전트에게 돌아가고 실행 로그에 via=auto 로 남는다. sudo 암호는 받을 수 없어 sudo 명령은 실패한다.
+        "auto_approve": False,
         "timeout": 20,
         "max_output": 20000,
         # 실행 로그에 출력 앞부분을 몇 글자 남길지(0이면 안 남김).
