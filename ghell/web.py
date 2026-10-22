@@ -240,15 +240,14 @@ class Handler(BaseHTTPRequestHandler):
         emit("session", {"session": session})
         logbook.write("user", "admin_ask" if admin else "ask", "", session=session, question=question, via=self._via())
         try:
-            kw = {}
+            cs = _admin_chats.get(session)  # 일반 대화도 관리자 대화처럼 claude 세션을 이어 간다
+            kw = {"claude_session": cs or str(uuid.uuid4()), "resume": bool(cs)}
             if admin:
-                cs = _admin_chats.get(session)
-                kw = {"admin": True, "claude_session": cs or str(uuid.uuid4()), "resume": bool(cs)}
+                kw["admin"] = True
             answer, info = brain.ask(question, session, voice=bool(d.get("voice")),
                                      on_step=lambda n, i: emit("step", {"name": n, "input": i}), **kw)
-            if admin:
-                _admin_chats[session] = kw["claude_session"]
-                _save_chats()
+            _admin_chats[session] = kw["claude_session"]
+            _save_chats()
             logbook.write("agent", "answer", "", session=session, answer=answer, **info)
             emit("answer", {"text": answer, "info": info})
             emit("proposals", proposals.load(session))
