@@ -111,9 +111,51 @@ function focus(id) {
   w.el.classList.add("focused");
   w.el.style.zIndex = ++z;
   renderShelf();
+  scheduleSaveLayout();
 }
-function minimize(id) { wins[id].el.hidden = true; wins[id].el.classList.remove("focused"); renderShelf(); }
-function closeWin(id) { wins[id].onclose?.(); wins[id].el.remove(); delete wins[id]; renderShelf(); }
+function minimize(id) { wins[id].el.hidden = true; wins[id].el.classList.remove("focused"); renderShelf(); scheduleSaveLayout(); }
+function closeWin(id) { wins[id].onclose?.(); wins[id].el.remove(); delete wins[id]; renderShelf(); scheduleSaveLayout(); }
+
+// 창 배치(열린 창, 위치·크기, 최소화 여부)를 기억해서, 탭을 닫았다 다시 열어도
+// (컴퓨터나 서버는 그대로인데) 창이 사라지지 않게 한다. 서버가 다시 켜진 뒤에도
+// 대화 내용은 세션별 실행 기록에서 복원한다(아래 makeChat의 restoreKey 참고).
+const LAYOUT_KEY = "ghell-layout";
+let layoutTimer = null;
+function scheduleSaveLayout() { clearTimeout(layoutTimer); layoutTimer = setTimeout(saveLayout, 200); }
+function saveLayout() {
+  const data = { wins: {}, focused: null };
+  for (const [id, w] of Object.entries(wins)) {
+    data.wins[id] = {
+      left: w.el.style.left, top: w.el.style.top, width: w.el.style.width, height: w.el.style.height,
+      max: w.el.classList.contains("max"), hidden: w.el.hidden,
+    };
+    if (w.el.classList.contains("focused")) data.focused = id;
+  }
+  store.set(LAYOUT_KEY, data);
+}
+function restoreLayout() {
+  const data = store.get(LAYOUT_KEY, null);
+  if (!data || !data.wins) return false;
+  let any = false;
+  for (const [id, info] of Object.entries(data.wins)) {
+    if (!APPS[id]) continue;
+    openApp(id);
+    const w = wins[id];
+    if (!w) continue;
+    if (info.left) w.el.style.left = info.left;
+    if (info.top) w.el.style.top = info.top;
+    if (info.width) w.el.style.width = info.width;
+    if (info.height) w.el.style.height = info.height;
+    if (info.max) w.el.classList.add("max");
+    if (info.hidden) minimize(id);
+    any = true;
+  }
+  if (data.focused && wins[data.focused] && !wins[data.focused].el.hidden) focus(data.focused);
+  renderShelf();
+  return any;
+}
+addEventListener("beforeunload", saveLayout);
+addEventListener("pagehide", saveLayout);
 
 function openApp(id, arg) {
   closeLauncher();
@@ -137,15 +179,16 @@ function openApp(id, arg) {
   $(".win-ctl", el).addEventListener("click", (e) => {
     const act = e.target.closest("button")?.dataset.act;
     if (act === "min") minimize(id);
-    if (act === "max") el.classList.toggle("max");
+    if (act === "max") { el.classList.toggle("max"); scheduleSaveLayout(); }
     if (act === "close") closeWin(id);
   });
   drag(el, $(".win-bar", el));
+  new ResizeObserver(scheduleSaveLayout).observe(el);
   focus(id);
   return w;
 }
 function drag(el, handle) {
-  handle.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) el.classList.toggle("max"); });
+  handle.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) { el.classList.toggle("max"); scheduleSaveLayout(); } });
   handle.addEventListener("pointerdown", (e) => {
     if (e.target.closest("button") || el.classList.contains("max")) return;
     const sx = e.clientX - el.offsetLeft, sy = e.clientY - el.offsetTop;
@@ -154,7 +197,7 @@ function drag(el, handle) {
       el.style.left = Math.min(innerWidth - 80, Math.max(-el.offsetWidth + 80, ev.clientX - sx)) + "px";
       el.style.top = Math.min(innerHeight - 100, Math.max(0, ev.clientY - sy)) + "px";
     };
-    const up = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); };
+    const up = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); scheduleSaveLayout(); };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
   });
@@ -214,9 +257,34 @@ function toast(msg) {
   setTimeout(() => t.remove(), 4200);
 }
 
+// 실행 기록(서버의 진실)에서 창 하나 분량의 대화를 복원한다. 질문(ask/admin_ask)마다 새 턴을 시작하고,
+// 그 사이 궬의 도구 호출(sys_read 등)과 답(answer)을 묶는다. 로그는 오늘 것만 보관하므로 자정을 넘기면
+// 그 전 대화는 복원되지 않는다.
+function groupTurns(entries) {
+  const turns = [];
+  let cur = null;
+  const STEP_ACTIONS = new Set(["sys_read", "sys_propose", "catalog_search", "catalog_describe", "ghell_patch"]);
+  for (const r of entries) {
+    if (r.actor === "user" && (r.action === "ask" || r.action === "admin_ask")) {
+      cur = { question: r.question, steps: [], answer: null, error: null };
+      turns.push(cur);
+    } else if (!cur) {
+      continue;
+    } else if (r.actor === "agent" && STEP_ACTIONS.has(r.action)) {
+      cur.steps.push({ name: r.action, input: { ...(r.args || {}), why: r.why } });
+    } else if (r.actor === "agent" && r.action === "answer") {
+      cur.answer = { text: r.answer, info: { duration_ms: r.duration_ms } };
+    } else if (r.actor === "ghell" && r.action === "error") {
+      cur.error = r.error;
+    }
+  }
+  return turns;
+}
+
 // ---------- 앱: 궬(대화) ----------
 function makeChat(body, _arg, opt = {}) {
   const admin = !!opt.admin;
+  const restoreKey = admin ? "ghell-session-admin" : "ghell-session-chat";
   let session = null;
   let busy = false;
   const log = h("div", { class: "chat-log", "aria-live": "polite" });
@@ -267,7 +335,7 @@ function makeChat(body, _arg, opt = {}) {
           const chunk = buf.slice(0, k); buf = buf.slice(k + 2);
           const ev = /^event: (.*)$/m.exec(chunk)?.[1];
           const data = JSON.parse(/^data: (.*)$/m.exec(chunk)?.[1] || "{}");
-          if (ev === "session") session = data.session;
+          if (ev === "session") { session = data.session; store.set(restoreKey, session); }
           if (ev === "step") trail.append(stepEl(data));
           if (ev === "answer") {
             answer.innerHTML = md(data.text);
@@ -346,6 +414,41 @@ function makeChat(body, _arg, opt = {}) {
     }
     return box;
   }
+
+  function buildTurn(t) {
+    const trail = h("div", { class: "trail" });
+    t.steps.forEach((s) => trail.append(stepEl(s)));
+    const answer = h("div", { class: "a" });
+    if (t.answer) {
+      answer.innerHTML = md(t.answer.text || "");
+      const s = t.answer.info?.duration_ms ? `${(t.answer.info.duration_ms / 1000).toFixed(0)}초` : "";
+      const n = t.steps.length;
+      answer.append(h("div", { class: "meta" }, [n ? `조회 ${n}번` : "", s].filter(Boolean).join(", ")));
+    } else if (t.error) {
+      answer.append(h("p", { class: "err" }, t.error));
+    }
+    return h("div", { class: "turn" }, h("div", { class: "q" }, t.question), trail, answer);
+  }
+
+  async function restore() {
+    const saved = store.get(restoreKey, null);
+    if (!saved) return;
+    try {
+      const [entries, props] = await Promise.all([
+        getJSON("/api/log?n=300&session=" + encodeURIComponent(saved)),
+        getJSON("/api/proposals?session=" + encodeURIComponent(saved)),
+      ]);
+      const turns = groupTurns(entries);
+      if (!turns.length) { store.set(restoreKey, null); return; }  // 자정을 넘기는 등 로그가 없으면 새로 시작
+      session = saved;
+      empty.remove();
+      let last = null;
+      for (const t of turns) { last = buildTurn(t); log.append(last); }
+      props.forEach((p) => last?.append(propEl(p)));
+      log.scrollTop = log.scrollHeight;
+    } catch (e) { console.warn("대화 복원 실패", e); }
+  }
+  restore();
 
   return { ask, onopen: (q) => q && ask(q) };
 }
@@ -587,8 +690,9 @@ function tick() {
 tick(); setInterval(tick, 15000);
 
 renderVoiceToggle();
+const restoredWindows = restoreLayout();
 renderShelf();
 // 이 기기에서는 토큰으로, 다른 기기에서는 허용된 Tailscale 계정으로 들어온다.
 getJSON("/api/config")
-  .then((c) => { if (c.remote) toast(`${c.remote} 계정으로 원격 접속 중입니다`); openApp("chat"); })
+  .then((c) => { if (c.remote) toast(`${c.remote} 계정으로 원격 접속 중입니다`); if (!restoredWindows) openApp("chat"); })
   .catch(() => toast("접속 권한이 없습니다. 이 기기에서는 ghell gui 로, 다른 기기에서는 허용된 Tailscale 계정으로 여세요."));
