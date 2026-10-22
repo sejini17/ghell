@@ -301,15 +301,18 @@ function makeChat(body, _arg, opt = {}) {
   const send = h("button", { class: "btn", type: "submit" }, "묻기");
   const stop = h("button", { class: "btn danger", type: "button", hidden: true, onclick: () => cancel() }, "중단");
   const mic = h("button", { class: "mic", type: "button", "data-mic": "chat", "aria-label": "말로 묻기" }, svgUse("i-mic"));
+  const thumbs = h("div", { class: "thumbs", hidden: true });
+  const fileIn = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", multiple: true, hidden: true });
+  const attBtn = h("button", { class: "att-btn", type: "button", "aria-label": "이미지 붙이기", title: "이미지 붙이기 (붙여넣기·끌어다 놓기도 됩니다)" }, "+");
   const cmdMenu = h("div", { class: "cmd-menu", hidden: true, role: "menu" });
   const cmdBtn = h("button", { class: "cmd-btn", type: "button", "aria-label": "명령 목록", title: "명령 목록" }, "/");
-  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, cmdMenu, ta, cmdBtn, mic, stop, send);
+  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, cmdMenu, fileIn, ta, attBtn, cmdBtn, mic, stop, send);
   // 입력 기록(↑/↓), 모델 선택, 이 화면에서 쓴 비용, 스크롤 따라가기
   const histKey = admin ? "ghell-hist-admin" : "ghell-hist-chat";
   const modelKey = admin ? "ghell-model-admin" : "ghell-model-chat";
   const effortKey = admin ? "ghell-effort-admin" : "ghell-effort-chat";
   let hist = store.get(histKey, []), hpos = -1, model = store.get(modelKey, ""), costSum = 0, follow = true;
-  let effort = store.get(effortKey, ""), transcript = [], lastAnswer = "";  // transcript: 내보내기용 원문 질문·답
+  let effort = store.get(effortKey, ""), transcript = [], lastAnswer = "", queue = [], pics = [];  // transcript: 내보내기용 원문 질문·답
   log.addEventListener("scroll", () => { follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60; });
   const stick = () => { if (follow) log.scrollTop = log.scrollHeight; };
   ta.addEventListener("keydown", (e) => {
@@ -330,7 +333,7 @@ function makeChat(body, _arg, opt = {}) {
     h("button", { class: "btn ghost", type: "button", onclick: () => toggleList() }, "이전 대화"),
     h("span", { style: "flex:1" }), info);
   const listBox = h("div", { class: "chat-list", hidden: true });
-  body.append(h("div", { class: "chat" }, bar, listBox, log, repoBar, form));
+  body.append(h("div", { class: "chat" }, bar, listBox, log, repoBar, thumbs, form));
   setTimeout(() => ta.focus(), 30);
   renderInfo();
 
@@ -370,6 +373,57 @@ function makeChat(body, _arg, opt = {}) {
     if (!session) { log.append(empty); note("이 대화의 기록을 찾지 못했습니다."); }
     renderInfo();
   }
+  // 이미지 첨부: 버튼, 붙여넣기, 끌어다 놓기. 최대 4장, 한 장 5MB.
+  function renderThumbs() {
+    thumbs.hidden = !pics.length;
+    thumbs.replaceChildren(...pics.map((p, i) => h("div", { class: "thumb" }, h("img", { src: p.url, alt: "첨부 이미지" }),
+      h("button", { type: "button", "aria-label": "첨부 빼기", onclick: () => { pics.splice(i, 1); renderThumbs(); } }, "×"))));
+  }
+  function addPics(files) {
+    for (const f of files) {
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) { note("PNG·JPEG·GIF·WEBP 이미지만 붙일 수 있습니다."); continue; }
+      if (f.size > 5e6) { note("이미지는 한 장에 5MB 이하만 붙일 수 있습니다."); continue; }
+      if (pics.length >= 4) { note("이미지는 최대 4장까지 붙일 수 있습니다."); break; }
+      const rd = new FileReader();
+      rd.onload = () => { pics.push({ media_type: f.type, data: String(rd.result).split(",")[1], url: rd.result }); renderThumbs(); };
+      rd.readAsDataURL(f);
+    }
+  }
+  attBtn.addEventListener("click", () => fileIn.click());
+  fileIn.addEventListener("change", () => { addPics([...fileIn.files]); fileIn.value = ""; });
+  ta.addEventListener("paste", (e) => {
+    const fs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (fs.length) { e.preventDefault(); addPics(fs); }
+  });
+  body.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
+  body.addEventListener("drop", (e) => { const fs = [...(e.dataTransfer?.files || [])]; if (fs.length) { e.preventDefault(); addPics(fs); } });
+
+  // 대화 갈라 가기, 환경 점검, 테마
+  async function branchChat() {
+    if (busy) return note("답하는 중에는 갈라 낼 수 없습니다. 먼저 중단하거나 기다리세요.");
+    if (!session) return note("먼저 질문을 한 번 해야 갈라 낼 수 있습니다.");
+    try {
+      const r = await postJSON("/api/chats/branch", { session });
+      if (r.status === 401) { opt.onLocked?.(); return; }
+      const d = await r.json();
+      if (d.error) return note(d.error);
+      session = d.session; store.set(restoreKey, session);
+      note(`여기서 갈라졌습니다. 지금부터는 새 대화('${d.title}')에 쌓이고, 원래 대화는 '이전 대화'에서 열 수 있습니다.`);
+    } catch (e) { note(e.message); }
+  }
+  async function doctorNote() {
+    try {
+      const list = await getJSON("/api/doctor");
+      note(list.map((c) => `${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`).join("\n"));
+    } catch (e) { note(e.message); }
+  }
+  function setTheme(t) {
+    if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+    else { t = ""; delete document.documentElement.dataset.theme; }
+    store.set("ghell-theme", t);
+    note(t ? `${t === "dark" ? "어두운" : "밝은"} 테마로 바꿨습니다.` : "시스템 설정을 따릅니다.");
+  }
+
   // 명령 메뉴: '/' 버튼을 누르거나 입력창에 '/'를 치면 명령 목록이 뜨고, 눌러서 실행한다.
   const CMDS = [
     { c: "/new", d: "새 대화 시작" },
@@ -378,6 +432,10 @@ function makeChat(body, _arg, opt = {}) {
     { c: "/plan", d: "고치기 전에 계획부터", arg: true },
     { c: "/compact", d: "대화를 요약해 맥락 줄이기" },
     { c: "/rename", d: "대화 제목 바꾸기", arg: true },
+    { c: "/branch", d: "여기서 대화를 갈라 새로 이어 가기" },
+    { c: "/btw", d: "대화를 끊지 않고 곁질문", arg: true },
+    { c: "/theme", d: "화면 테마", sub: [["dark", "어둡게"], ["light", "밝게"], ["auto", "시스템 설정 따름"]] },
+    { c: "/doctor", d: "궬 환경 점검" },
     { c: "/export", d: "마크다운 파일로 저장" },
     { c: "/copy", d: "마지막 답 복사" },
     { c: "/status", d: "현재 상태 보기" },
@@ -405,7 +463,30 @@ function makeChat(body, _arg, opt = {}) {
     if (x.arg) { ta.value = x.c + " "; ta.focus(); return; }  // 내용이 필요한 명령은 입력창에 채워 준다
     ta.value = ""; ask(x.c);
   }
-  ta.addEventListener("input", () => { if (/^\/\S*$/.test(ta.value)) openCmd(ta.value); else closeCmd(); });
+  // 관리자 창: '@'를 치면 저장소 파일 목록이 뜨고, 골라서 질문에 넣는다.
+  async function openFiles(q, start) {
+    try {
+      const r = await api("/api/admin/files?q=" + encodeURIComponent(q));
+      if (!r.ok) return closeCmd();
+      const list = await r.json();
+      if (!list.length) return closeCmd();
+      const end = ta.selectionStart;
+      cmdMenu.hidden = false;
+      cmdMenu.replaceChildren(...list.map((p) => h("button", { class: "cmd-item", type: "button", onclick: () => {
+        ta.value = ta.value.slice(0, start) + "@" + p + " " + ta.value.slice(end);
+        closeCmd(); ta.focus();
+      } }, h("b", {}, "@"), h("span", {}, p))));
+    } catch { closeCmd(); }
+  }
+  let atTimer = 0;
+  ta.addEventListener("input", () => {
+    if (/^\/\S*$/.test(ta.value)) return openCmd(ta.value);
+    const m = admin && /(^|\s)@([^\s@]*)$/.exec(ta.value.slice(0, ta.selectionStart));
+    if (!m) return closeCmd();
+    clearTimeout(atTimer);
+    const at = ta.selectionStart - m[2].length - 1;
+    atTimer = setTimeout(() => openFiles(m[2], at), 150);
+  });
   cmdBtn.addEventListener("click", () => (cmdMenu.hidden ? openCmd() : closeCmd()));
   document.addEventListener("pointerdown", (e) => { if (!cmdMenu.hidden && !e.target.closest(".cmd-menu, .cmd-btn")) closeCmd(); });
 
@@ -462,8 +543,12 @@ function makeChat(body, _arg, opt = {}) {
     else if (cmd === "/copy") copyLast();
     else if (cmd === "/status") statusNote();
     else if (cmd === "/plan") planAsk(arg);
+    else if (cmd === "/branch") branchChat();
+    else if (cmd === "/btw") { if (!arg) note("/btw <질문>  지금 대화에는 남기지 않는 곁질문입니다."); else ask(arg, { btw: true, via: "곁질문" }); }
+    else if (cmd === "/theme") setTheme(arg);
+    else if (cmd === "/doctor") doctorNote();
     else if (cmd === "/compact") return false;  // 맥락 요약은 claude가 직접 처리하므로 그대로 질문으로 보낸다
-    else if (cmd === "/help") note("/new, /clear  새 대화\n/model [이름|default]  모델 보기·바꾸기\n/effort [low|medium|high|xhigh|max|default]  추론 강도\n/plan <요청>  고치기 전에 계획부터\n/compact  지금까지의 대화를 요약해 맥락 줄이기\n/rename <제목>  대화 제목 바꾸기\n/export  대화를 마크다운으로 저장\n/copy  마지막 답 복사\n/status, /cost  현재 상태, 이 대화의 비용\n/stop  답하는 중 멈춤(Esc도 됩니다)\n↑ ↓  이전에 입력한 질문 불러오기");
+    else if (cmd === "/help") note("/new, /clear  새 대화\n/model [이름|default]  모델 보기·바꾸기\n/effort [low|medium|high|xhigh|max|default]  추론 강도\n/plan <요청>  고치기 전에 계획부터\n/compact  지금까지의 대화를 요약해 맥락 줄이기\n/rename <제목>  대화 제목 바꾸기\n/export  대화를 마크다운으로 저장\n/copy  마지막 답 복사\n/status, /cost  현재 상태, 이 대화의 비용\n/branch  여기서 대화 갈라 가기\n/btw <질문>  본 대화에 남기지 않는 곁질문\n/theme [dark|light|auto]  테마\n/doctor  환경 점검\n/stop  답하는 중 멈춤(Esc도 됩니다)\n↑ ↓  이전에 입력한 질문 불러오기\n+  이미지 붙이기(붙여넣기·끌어다 놓기도 됩니다)\n@  (관리자 창) 파일 이름 자동완성\n답하는 중에 쓴 질문은 순서대로 대기합니다");
     else return false;
     return true;
   }
@@ -472,15 +557,24 @@ function makeChat(body, _arg, opt = {}) {
     question = (question || "").trim();
     if (!question) return;
     if (question.startsWith("/") && slash(question)) { ta.value = ""; ta.style.height = "auto"; return; }
-    if (busy) return;
+    if (busy) {  // 답하는 중에 쓴 질문은 대기열에 넣고, 끝나면 차례로 보낸다
+      queue.push({ question, opts }); ta.value = ""; ta.style.height = "auto";
+      note(`대기열에 넣었습니다 (${queue.length}번째). 앞의 답이 끝나면 보냅니다.`);
+      return;
+    }
     hist.push(question); hist = hist.slice(-50); store.set(histKey, hist); hpos = -1; follow = true;
     busy = true; send.hidden = true; stop.hidden = false; ta.value = ""; ta.style.height = "auto";
     empty.remove();
+    const sendPics = pics.map(({ media_type, data }) => ({ media_type, data }));  // 이번 질문에 붙인 이미지
+    const picUrls = pics.map((p) => p.url);
+    pics = []; renderThumbs();
+    const thinkBox = h("details", { class: "think", hidden: true }, h("summary", {}, "생각 과정"), h("pre", {}));
     const trail = h("div", { class: "trail" });
     const thinking = h("div", { class: "thinking" }, "확인하는 중");
     const answer = h("div", { class: "a" });
     const turn = h("div", { class: "turn" },
-      h("div", { class: "q" }, opts.via ? h("span", { class: "via" }, opts.via) : null, question), trail, thinking, answer);
+      h("div", { class: "q" }, opts.via ? h("span", { class: "via" }, opts.via) : null, question,
+        ...picUrls.map((u) => h("img", { class: "q-img", src: u, alt: "첨부 이미지" }))), thinkBox, trail, thinking, answer);
     log.append(turn);
     log.scrollTop = log.scrollHeight;
     const wantVoice = !!opts.voice || voiceOut;
@@ -488,7 +582,8 @@ function makeChat(body, _arg, opt = {}) {
     const steps = {};
     const paint = () => { raf = 0; answer.innerHTML = md(streamed); stick(); };
     try {
-      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice, model: model || undefined, effort: effort || undefined });
+      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice, model: model || undefined, effort: effort || undefined,
+        images: sendPics.length ? sendPics : undefined, btw: opts.btw || undefined });
       if (r.status === 401) { opt.onLocked?.(); throw new Error("관리자 잠금이 풀려 있지 않습니다."); }
       const reader = r.body.getReader();
       const dec = new TextDecoder();
@@ -503,6 +598,9 @@ function makeChat(body, _arg, opt = {}) {
           const ev = /^event: (.*)$/m.exec(chunk)?.[1];
           const data = JSON.parse(/^data: (.*)$/m.exec(chunk)?.[1] || "{}");
           if (ev === "session") { session = data.session; store.set(restoreKey, session); }
+          if (ev === "thinking") {  // 생각 과정은 접어 둔 상자에 쌓는다
+            thinkBox.hidden = false; thinkBox.lastChild.textContent += data.text;
+          }
           if (ev === "text") {  // 답이 흘러나오는 중
             streamed += data.text; thinking.hidden = true;
             if (!raf) raf = requestAnimationFrame(paint);
@@ -538,6 +636,8 @@ function makeChat(body, _arg, opt = {}) {
     thinking.remove();
     busy = false; send.hidden = false; stop.hidden = true;
     ta.focus();
+    const next = queue.shift();  // 대기열에 쌓인 질문이 있으면 이어서 묻는다
+    if (next) ask(next.question, next.opts);
   }
 
   function stepEl({ name, input }) {
@@ -1022,6 +1122,7 @@ function tick() {
 }
 tick(); setInterval(tick, 15000);
 
+{ const t = store.get("ghell-theme", ""); if (t) document.documentElement.dataset.theme = t; }  // /theme 로 고른 테마 복원
 renderVoiceToggle();
 const restoredWindows = restoreLayout();
 renderShelf();

@@ -407,6 +407,26 @@ button.model.low { color: #E07090; }
 .cmd-item b { font: 600 13px var(--mono); min-width: 5.5em; color: var(--tide-ink); }
 .cmd-item span { font-size: 13px; color: var(--ink-2); }
 .cmd-item.back b { color: var(--ink-2); }
+
+/* ---------- 이미지 첨부, 생각 과정 ---------- */
+.composer .att-btn {
+  width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--pearl);
+  color: var(--tide-ink); cursor: pointer; flex: none; font: 600 20px var(--mono);
+}
+.composer .att-btn:hover { border-color: var(--tide); }
+.thumbs { display: flex; gap: 8px; padding: 8px 14px 0; flex: none; flex-wrap: wrap; }
+.thumbs[hidden] { display: none; }
+.thumb { position: relative; width: 64px; height: 64px; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.thumb button {
+  position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; border: 0;
+  background: var(--ink); color: var(--pearl); cursor: pointer; font-size: 13px; line-height: 1;
+}
+.q-img { display: block; max-width: 220px; max-height: 160px; margin-top: 6px; border-radius: 8px; }
+.think { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-2); }
+.think[hidden] { display: none; }
+.think summary { cursor: pointer; }
+.think pre { font: 12px/1.5 var(--mono); white-space: pre-wrap; max-height: 12em; overflow: auto; margin: 4px 0 0; padding-left: 12px; border-left: 2px solid var(--line); }
 .usage-row { margin-bottom: 12px; }
 .usage-head { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 4px; }
 .usage-note { font-size: 12px; color: var(--ink-2); margin-top: 3px; }

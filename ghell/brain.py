@@ -107,7 +107,7 @@ def _admin_read_denies():
 
 
 def ask(question, session, voice=False, on_step=None, admin=False, claude_session=None, resume=False,
-        model=None, on_event=None, effort=None):
+        model=None, on_event=None, effort=None, fork=False, images=None):
     """admin=True면 관리자 모드(코드 읽기 + 수정안 제안). claude_session(uuid)을 주면 대화를 이어 간다.
 
     model: 이번 질문에 쓸 모델(없으면 설정값). on_event(kind, data)는 화면용 실시간 알림:
@@ -136,7 +136,10 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
                  "--max-turns", str(b["max_turns"])]
         cwd = config.data_dir()
     if claude_session:
-        argv += ["--resume", claude_session] if resume else ["--session-id", claude_session]
+        if resume:
+            argv += ["--resume", claude_session] + (["--fork-session"] if fork else [])  # fork: 원본은 그대로 두고 복사본에서 이어 감
+        else:
+            argv += ["--session-id", claude_session]
     else:
         argv += ["--no-session-persistence"]
     model = model or (b.get("admin_model") if admin else None) or b.get("model")
@@ -144,8 +147,23 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
         argv += ["--model", model]
     if effort in ("low", "medium", "high", "xhigh", "max"):
         argv += ["--effort", effort]
+    if images:
+        del argv[2]  # 질문은 인자 대신 stdin의 stream-json 메시지(글+이미지)로 보낸다
+        argv += ["--input-format", "stream-json"]
+    if b.get("fallback_model"):
+        argv += ["--fallback-model", b["fallback_model"]]
+    if admin and b.get("admin_add_dirs"):  # 설정에 적은 폴더만 관리자 모드가 추가로 읽을 수 있다(기본: 없음). 반드시 마지막 옵션
+        argv += ["--add-dir", *[str(config.expand(d)) for d in b["admin_add_dirs"]]]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            stdin=subprocess.DEVNULL, cwd=str(cwd))
+                            stdin=subprocess.PIPE if images else subprocess.DEVNULL, cwd=str(cwd))
+    if images:
+        content = [{"type": "text", "text": question}] + [
+            {"type": "image", "source": {"type": "base64", "media_type": i["media_type"], "data": i["data"]}} for i in images]
+        try:
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+            proc.stdin.close()
+        except OSError:
+            pass
     emit = on_event or (lambda kind, data: None)
     emit("proc", proc)
     answer, info, partial = "", {}, ""
@@ -158,12 +176,15 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
             kind = ev.get("type")
             if kind == "system" and ev.get("subtype") == "init":
                 info["model"] = ev.get("model")
+                info["claude_session_id"] = ev.get("session_id")  # fork하면 새 id가 생기므로 받아 둔다
             elif kind == "stream_event":
                 d = ev.get("event") or {}
                 delta = d.get("delta") or {}
                 if d.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
                     partial += delta.get("text", "")
                     emit("text", {"text": delta.get("text", "")})
+                elif d.get("type") == "content_block_delta" and delta.get("type") == "thinking_delta":
+                    emit("thinking", {"text": delta.get("thinking", "")})
             elif kind == "assistant":
                 for c in ev.get("message", {}).get("content", []):
                     if c.get("type") == "tool_use":

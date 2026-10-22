@@ -93,6 +93,66 @@ def list_chats(admin, n=30):
     return sorted(rows, key=lambda r: r.get("ts", ""), reverse=True)[:n]
 
 
+_IMG_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def _clean_images(raw):
+    """화면에서 온 첨부 이미지를 검사한다: 종류 4가지, 최대 4장, base64 문자만, 한 장 약 6MB까지."""
+    out = []
+    for i in (raw if isinstance(raw, list) else [])[:4]:
+        if (isinstance(i, dict) and i.get("media_type") in _IMG_TYPES and isinstance(i.get("data"), str)
+                and 0 < len(i["data"]) < 8_000_000 and re.fullmatch(r"[A-Za-z0-9+/=]+", i["data"])):
+            out.append({"media_type": i["media_type"], "data": i["data"]})
+    return out
+
+
+def branch_chat(session):
+    """대화를 갈라 새 대화를 만든다. 기록을 복사하고, 새 대화의 첫 질문 때 claude 세션을 fork 한다."""
+    cs = _admin_chats.get(session)
+    e = _read_index().get(session)
+    if not cs or not isinstance(e, dict):
+        return None
+    new = _new_session()
+    skip = {"ts", "session", "actor", "action", "why", "total_cost_usd", "branched"}
+    for r in logbook.read(None, session):
+        logbook.write(r.get("actor", "ghell"), r.get("action", ""), r.get("why", ""), session=new,
+                      branched=True, **{k: v for k, v in r.items() if k not in skip})
+    title = ("↳ " + e.get("title", ""))[:60]
+    with _idx_lock:
+        idx = _read_index()
+        idx[new] = {"mode": e.get("mode", "chat"), "title": title,
+                    "ts": datetime.now().astimezone().isoformat(timespec="seconds")}
+        try:
+            _index_file().write_text(json.dumps(idx, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+    _admin_chats["fork:" + new] = cs
+    _save_chats()
+    return {"session": new, "title": title}
+
+
+def doctor():
+    """/doctor: 궬이 의존하는 것들이 제자리에 있는지 점검한다."""
+    out = []
+
+    def chk(name, ok, detail):
+        out.append({"name": name, "ok": bool(ok), "detail": str(detail)})
+
+    cfg = config.load()
+    try:
+        v = subprocess.run([cfg["brain"]["command"], "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
+        chk("claude", v, v or "실행했지만 버전을 못 읽었습니다")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        chk("claude", False, e)
+    rea = shutil.which(str(config.expand(cfg["paths"]["rea_bin"])))
+    chk("rea", rea, rea or "PATH에 없습니다")
+    n = (catalog.stats() or {}).get("tools", 0)
+    chk("카탈로그", n, f"{n}개" if n else "비어 있습니다(ghell catalog 로 만드세요)")
+    chk("데이터 폴더", config.data_dir().exists(), config.data_dir())
+    chk("ffmpeg(음성 인식)", shutil.which("ffmpeg"), shutil.which("ffmpeg") or "없음")
+    return out
+
+
 def rename_chat(session, title):
     with _idx_lock:
         idx = _read_index()
@@ -203,9 +263,13 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.startswith("/api/admin/"):
             if not self._is_admin():
                 return self._send(401, {"error": "관리자 잠금이 풀려 있지 않습니다"})
+            if u.path == "/api/admin/files":
+                return self._send(200, selfpatch.list_files(q.get("q", "")))
             if u.path == "/api/admin/status":
                 return self._send(200, selfpatch.status())
             return self._send(404, {"error": "없는 경로"})
+        if u.path == "/api/doctor":
+            return self._send(200, doctor())
         if u.path == "/api/chats":
             admin = q.get("mode") == "admin"
             if admin and not self._is_admin():
@@ -225,6 +289,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "토큰이 맞지 않습니다"})
         if u.path == "/api/ask":
             return self._ask(self._json())
+        if u.path == "/api/chats/branch":
+            d = self._json()
+            e = _read_index().get(d.get("session", ""))
+            if isinstance(e, dict) and e.get("mode") == "admin" and not self._is_admin():
+                return self._send(401, {"error": "관리자 대화는 잠금을 풀어야 갈라 낼 수 있습니다"})
+            r = branch_chat(d.get("session", ""))
+            return self._send(200 if r else 404, r or {"error": "갈라 낼 대화가 없습니다. 먼저 질문을 한 번 하세요"})
         if u.path == "/api/chats/rename":
             d = self._json()
             e = _read_index().get(d.get("session", ""))
@@ -329,15 +400,23 @@ class Handler(BaseHTTPRequestHandler):
         _touch_chat(session, question, admin)
         try:
             cs = _admin_chats.get(session)  # 일반 대화도 관리자 대화처럼 claude 세션을 이어 간다
-            kw = {"claude_session": cs or str(uuid.uuid4()), "resume": bool(cs)}
+            fork_src = None if cs else _admin_chats.get("fork:" + session)  # /branch 로 갈라진 대화의 첫 질문
+            btw = bool(d.get("btw")) and bool(cs)  # 곁질문: 본 대화를 복사해서 묻고, 본 대화는 그대로 둔다
+            kw = {"claude_session": cs or fork_src or str(uuid.uuid4()), "resume": bool(cs or fork_src),
+                  "fork": bool(fork_src or btw)}
             if admin:
                 kw["admin"] = True
+            images = _clean_images(d.get("images"))
+            if images:
+                kw["images"] = images
             model = d.get("model") if _MODEL_RE.fullmatch(str(d.get("model") or "")) else None
             effort = d.get("effort") if d.get("effort") in ("low", "medium", "high", "xhigh", "max") else None
             answer, info = brain.ask(question, session, voice=bool(d.get("voice")), model=model, effort=effort,
                                      on_event=_brain_events(session, emit), **kw)
-            _admin_chats[session] = kw["claude_session"]
-            _save_chats()
+            if not btw:  # 곁질문은 본 대화의 claude 세션을 바꾸지 않는다
+                _admin_chats[session] = (info.get("claude_session_id") if fork_src else None) or kw["claude_session"]
+                _admin_chats.pop("fork:" + session, None)
+                _save_chats()
             logbook.write("agent", "answer", "", session=session, answer=answer, **info)
             emit("answer", {"text": answer, "info": info})
             emit("proposals", proposals.load(session))

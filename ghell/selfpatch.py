@@ -133,6 +133,21 @@ def status():
     return {"files": [l for l in st.splitlines() if l.strip()], "stat": stat, "diff": diff[-60000:]}
 
 
+def list_files(q, n=15):
+    """@파일 자동완성: 저장소 안 파일 경로 중 q를 포함하는 것(짧은 순). 개인 정보 이름 패턴은 뺀다."""
+    import fnmatch
+    deny = config.load()["policy"]["deny_names"]
+    q = q.lower()
+    out = []
+    for root, dirs, files in os.walk(REPO):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules")]
+        for f in files:
+            rel = os.path.relpath(os.path.join(root, f), REPO)
+            if q in rel.lower() and not any(fnmatch.fnmatch(f, p) for p in deny):
+                out.append(rel)
+    return sorted(out, key=lambda r: (len(r), r))[:n]
+
+
 def suggest_message():
     """저장 전 커밋 메시지 초안. claude로 변경을 요약하고, 안 되면 오늘 적용한 수정안의 이유로 만든다."""
     st = status()
