@@ -32,7 +32,26 @@ STATUS_CMDS = {
 }
 
 
-_admin_chats = {}  # 궬 세션 -> claude 세션 uuid(관리자 대화를 이어 가기 위함)
+def _chats_file():
+    return config.data_dir() / "admin_chats.json"
+
+
+def _load_chats():
+    try:
+        d = json.loads(_chats_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_chats():
+    try:
+        _chats_file().write_text(json.dumps(_admin_chats, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+_admin_chats = _load_chats()  # 궬 세션 -> claude 세션 uuid(관리자 대화를 이어 가기 위함). 재시작해도 파일에서 복원
 
 
 def _new_session():
@@ -229,6 +248,7 @@ class Handler(BaseHTTPRequestHandler):
                                      on_step=lambda n, i: emit("step", {"name": n, "input": i}), **kw)
             if admin:
                 _admin_chats[session] = kw["claude_session"]
+                _save_chats()
             logbook.write("agent", "answer", "", session=session, answer=answer, **info)
             emit("answer", {"text": answer, "info": info})
             emit("proposals", proposals.load(session))
