@@ -70,13 +70,15 @@ def ask(question, session, voice=False, on_step=None):
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "assistant":
+        if ev.get("type") == "system" and ev.get("subtype") == "init":
+            info["model"] = ev.get("model")
+        elif ev.get("type") == "assistant":
             for c in ev.get("message", {}).get("content", []):
                 if c.get("type") == "tool_use" and on_step:
                     on_step(c["name"].removeprefix("mcp__agent-sh__"), c.get("input", {}))
         elif ev.get("type") == "result":
             answer = ev.get("result") or ""
-            info = {k: ev.get(k) for k in ("subtype", "num_turns", "duration_ms", "total_cost_usd", "is_error")}
+            info.update({k: ev.get(k) for k in ("subtype", "num_turns", "duration_ms", "total_cost_usd", "is_error")})
     proc.wait()
     if proc.returncode and not answer:
         err = proc.stderr.read()[-1500:]
