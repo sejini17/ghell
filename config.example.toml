@@ -29,6 +29,11 @@ timeout = 20
 max_output = 20000
 log_output_chars = 400
 
+[gui]
+port = 8765
+browsers = ["chromium", "google-chrome-stable", "google-chrome", "brave"]
+remote_logins = []
+
 [voice]
 stt = "local"
 tts = "local"

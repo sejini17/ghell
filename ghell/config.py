@@ -56,6 +56,9 @@ DEFAULTS = {
         "port": 8765,
         # 앞에서부터 찾은 첫 크로미움 계열 브라우저로 앱 창을 연다.
         "browsers": ["chromium", "google-chrome-stable", "google-chrome", "brave"],
+        # 다른 기기에서 접속 허용: tailscale serve가 붙여 주는 Tailscale-User-Login 헤더가
+        # 이 목록에 있는 계정이면 통과. 비워 두면 외부 접속 불가(이 기기 토큰만). 서버는 항상 127.0.0.1에만 열린다.
+        "remote_logins": [],
     },
     "voice": {
         # 음성 인식(stt)·합성(tts) 공급자: local | google-free | openai | none

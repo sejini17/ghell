@@ -45,12 +45,12 @@ def reject(session, pid):
     return p
 
 
-def approve_captured(session, pid, timeout=600):
+def approve_captured(session, pid, timeout=600, via="web"):
     """웹 화면용: 승인된 명령을 실행하고 출력을 모아 돌려준다(터미널이 없어 sudo 암호 입력은 불가)."""
     p = get(session, pid)
     if not p:
         return None
-    logbook.write("user", "approve", "", session=session, proposal=p)
+    logbook.write("user", "approve", "", session=session, proposal=p, via=via)
     with logbook.Timer() as t:
         try:
             r = subprocess.run(p["command"], capture_output=True, text=True, timeout=timeout,
@@ -61,6 +61,6 @@ def approve_captured(session, pid, timeout=600):
         except subprocess.TimeoutExpired:
             code, out = -1, f"{timeout}초 안에 끝나지 않아 중단했습니다"
     logbook.write("ghell", "execute", p["why"], session=session, command=p["command"],
-                  exit_code=code, ms=t.ms, via="web")
+                  exit_code=code, ms=t.ms, via=via)
     remove(session, pid)
     return {"proposal": p, "exit_code": code, "output": out}

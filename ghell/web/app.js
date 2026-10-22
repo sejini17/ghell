@@ -22,8 +22,8 @@ const store = {
 };
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { "X-Ghell-Token": TOKEN, ...(opts.headers || {}) } });
-  if (r.status === 403) throw new Error("화면 토큰이 맞지 않습니다. 터미널에서 ghell gui 로 다시 여세요.");
+  const r = await fetch(path, { ...opts, headers: { ...(TOKEN ? { "X-Ghell-Token": TOKEN } : {}), ...(opts.headers || {}) } });
+  if (r.status === 403) throw new Error("접속 권한이 없습니다.");
   return r;
 }
 const getJSON = async (p) => (await api(p)).json();
@@ -461,5 +461,7 @@ tick(); setInterval(tick, 15000);
 
 renderVoiceToggle();
 renderShelf();
-if (!TOKEN) toast("화면 토큰이 없습니다. 터미널에서 ghell gui 로 여세요.");
-else openApp("chat");
+// 이 기기에서는 토큰으로, 다른 기기에서는 허용된 Tailscale 계정으로 들어온다.
+getJSON("/api/config")
+  .then((c) => { if (c.remote) toast(`${c.remote} 계정으로 원격 접속 중입니다`); openApp("chat"); })
+  .catch(() => toast("접속 권한이 없습니다. 이 기기에서는 ghell gui 로, 다른 기기에서는 허용된 Tailscale 계정으로 여세요."));

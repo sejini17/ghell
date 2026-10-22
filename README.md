@@ -33,6 +33,23 @@ CachyOS 위에 올리는 **에이전트 쉘** 첫 프로토타입. 자연어(글
 실행할 때마다 임의 토큰을 만들어 주소의 `#t=`로 넘기며, 모든 API는 이 토큰 헤더가 있어야 한다.
 앱 메뉴에 등록하려면 `scripts/install-desktop.sh`.
 
+### 다른 기기에서 접속(Tailscale)
+
+서버는 늘 127.0.0.1에만 열고, 바깥은 `tailscale serve`가 tailnet 안에서만 HTTPS로 중계한다.
+tailscale serve가 넣어 주는 `Tailscale-User-Login` 헤더가 설정의 `[gui] remote_logins`에 있는 계정일 때만 통과한다
+(비워 두면 원격 접속 불가). HTTPS라 폰 브라우저에서도 마이크가 된다. 원격 접속은 실행 기록에 `via=remote:계정`으로 남는다.
+
+```sh
+# 1) ~/.config/ghell/config.toml
+#    [gui]
+#    remote_logins = ["내-tailscale-계정@example.com"]
+# 2) 서버 상시 실행(사용자 서비스)
+cp scripts/ghell-gui.service ~/.config/systemd/user/ && systemctl --user enable --now ghell-gui
+# 3) tailnet에 HTTPS로 열기(operator가 아니면 sudo 필요)
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8765
+# 되돌리기: sudo tailscale serve --https=443 off ; systemctl --user disable --now ghell-gui
+```
+
 `bin/`을 PATH에 넣거나 `ln -s ~/git/ghell/bin/ask ~/.local/bin/ask` 하면 `ask "질문"` 한 줄로 부를 수 있다.
 본체는 외부 파이썬 패키지를 쓰지 않는다(표준 라이브러리 + 기기에 이미 있는 pw-record, mpv, ffmpeg). 로컬 음성 엔진만 전용 venv에 따로 설치한다.
 

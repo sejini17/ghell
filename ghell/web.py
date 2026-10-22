@@ -65,7 +65,25 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _authed(self):
-        return secrets.compare_digest(self.headers.get("X-Ghell-Token", ""), self.token)
+        if self.token and secrets.compare_digest(self.headers.get("X-Ghell-Token", ""), self.token):
+            return True
+        return self._remote_user() is not None
+
+    def _remote_user(self):
+        """tailscale serve를 거쳐 들어온 허용 계정이면 그 계정 이름, 아니면 None.
+
+        tailscale serve는 127.0.0.1로 프록시하면서 접속 기기의 tailnet 계정을 Tailscale-User-Login에 넣는다.
+        서버가 127.0.0.1에만 열려 있어 이 헤더를 보낼 수 있는 건 tailscale serve(또는 이 기기 안 프로세스)뿐이다.
+        """
+        login = self.headers.get("Tailscale-User-Login", "")
+        allowed = config.load()["gui"].get("remote_logins") or []
+        if login and login in allowed and self.client_address[0] in ("127.0.0.1", "::1"):
+            return login
+        return None
+
+    def _via(self):
+        u = self._remote_user()
+        return f"remote:{u}" if u else "web"
 
     # ---------- 라우팅 ----------
     def do_GET(self):
@@ -91,7 +109,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, proposals.load(q.get("session", "")))
         if u.path == "/api/config":
             v = config.load()["voice"]
-            return self._send(200, {"user": config.load()["user"]["name"], "stt": v["stt"], "tts": v["tts"]})
+            return self._send(200, {"user": config.load()["user"]["name"], "stt": v["stt"], "tts": v["tts"],
+                                    "remote": self._remote_user()})
         return self._send(404, {"error": "없는 경로"})
 
     def do_POST(self):
@@ -105,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 5:
                 d = self._json()
                 if parts[4] == "approve":
-                    r = proposals.approve_captured(d.get("session", ""), parts[3])
+                    r = proposals.approve_captured(d.get("session", ""), parts[3], via=self._via())
                 elif parts[4] == "reject":
                     r = proposals.reject(d.get("session", ""), parts[3])
                 else:
@@ -156,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
 
         emit("session", {"session": session})
-        logbook.write("user", "ask", "", session=session, question=question, via="web")
+        logbook.write("user", "ask", "", session=session, question=question, via=self._via())
         try:
             answer, info = brain.ask(question, session, voice=bool(d.get("voice")),
                                      on_step=lambda n, i: emit("step", {"name": n, "input": i}))

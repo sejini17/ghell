@@ -1,0 +1,13 @@
+[Unit]
+Description=Ghell web desktop (127.0.0.1:8765, Tailscale serve로 원격 접속)
+After=network-online.target
+
+[Service]
+ExecStart=%h/git/ghell/bin/ghell gui --no-browser --port 8765
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
