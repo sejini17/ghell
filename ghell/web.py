@@ -103,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self._status())
         if u.path == "/api/log":
             return self._send(200, logbook.read(q.get("day"), q.get("session"))[-int(q.get("n", 80)):])
+        if u.path == "/api/usage":
+            return self._send(200, logbook.usage_today())
         if u.path == "/api/catalog/search":
             return self._send(200, catalog.search(q.get("q", ""), q.get("kind") or None, int(q.get("n", 20))))
         if u.path == "/api/catalog/show":

@@ -44,6 +44,19 @@ def read(day=None, session=None):
     return out
 
 
+def usage_today():
+    """오늘 궬이 답한 횟수, 쓴 모델(가장 최근 것), 합산 비용(달러, 모델이 비용을 보고할 때만)."""
+    model, cost, n = None, 0.0, 0
+    for r in read():
+        if r.get("actor") == "agent" and r.get("action") == "answer":
+            n += 1
+            if r.get("model"):
+                model = r["model"]
+            if isinstance(r.get("total_cost_usd"), (int, float)):
+                cost += r["total_cost_usd"]
+    return {"model": model, "cost_usd": round(cost, 4), "answers": n}
+
+
 class Timer:
     def __enter__(self):
         self.t = time.monotonic()

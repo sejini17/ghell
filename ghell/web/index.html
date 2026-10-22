@@ -25,13 +25,16 @@
 </div>
 
 <nav id="shelf" aria-label="선반">
-  <button id="launcher-btn" class="shelf-launcher" aria-label="런처 열기 (Ctrl+Space)">
-    <span></span>
-  </button>
-  <div id="shelf-apps"></div>
+  <div class="shelf-top">
+    <button id="launcher-btn" class="shelf-launcher" aria-label="런처 열기 (Ctrl+Space)">
+      <span></span>
+    </button>
+    <div id="shelf-apps"></div>
+  </div>
   <div class="tray">
     <button id="tray-mic" class="tray-item mic" data-mic="tray" aria-label="말로 묻기"><svg viewBox="0 0 24 24"><use href="#i-mic"/></svg></button>
     <button id="tray-voice" class="tray-item" aria-pressed="false" aria-label="답을 소리로 듣기"><svg viewBox="0 0 24 24"><use href="#i-speaker"/></svg></button>
+    <span id="tray-model" class="tray-item model" title="궬이 쓰는 모델과 오늘 쓴 비용"></span>
     <span id="clock" class="tray-item clock"></span>
   </div>
 </nav>

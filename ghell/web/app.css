@@ -107,6 +107,7 @@ button { font: inherit; color: inherit; }
   color: var(--nacre);
   z-index: 9000;
 }
+.shelf-top { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .shelf-launcher {
   width: 40px; height: 40px; border-radius: 50%; border: 0; cursor: pointer;
   background: none; display: grid; place-items: center;
@@ -117,7 +118,7 @@ button { font: inherit; color: inherit; }
   box-shadow: inset 0 0 0 3px rgba(10, 30, 40, .72), inset 0 0 0 9px var(--nacre);
 }
 .shelf-launcher:hover, .shelf-launcher[aria-expanded="true"] { background: rgba(233, 225, 239, .14); }
-#shelf-apps { flex: 1; display: flex; justify-content: center; gap: 4px; }
+#shelf-apps { flex: 1; display: flex; justify-content: center; flex-wrap: wrap; gap: 4px; }
 .shelf-app {
   position: relative; width: 44px; height: 44px; border: 0; border-radius: 12px; cursor: pointer;
   background: none; display: grid; place-items: center; color: var(--nacre);
@@ -139,6 +140,10 @@ button { font: inherit; color: inherit; }
 .tray-item[aria-pressed="true"] { background: var(--nacre); color: var(--abyss); }
 .clock { cursor: default; font-variant-numeric: tabular-nums; font-size: 14px; }
 .clock:hover { background: none; }
+.model { cursor: default; font-size: 12.5px; color: var(--nacre); opacity: .8; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+.model:hover { background: none; }
+.model .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tide); flex: none; }
+.model:empty { display: none; }
 
 /* 마이크: 듣는 중에는 바깥으로 번지는 고리 하나 */
 .mic.listening { color: #fff; background: var(--urchin) !important; }
@@ -303,6 +308,16 @@ button { font: inherit; color: inherit; }
   #desktop::after { font-size: 56px; left: 20px; }
   .row { grid-template-columns: 4em 1fr; }
   .row .who, .row .act { display: none; }
+}
+/* 좁은 화면: 선반을 한 줄에 욱여넣지 않고 두 줄로 — 위는 런처+앱, 아래는 트레이 */
+@media (max-width: 600px) {
+  :root { --shelf-h: 100px; }
+  #shelf { flex-direction: column; justify-content: center; padding: 8px 10px; gap: 6px; }
+  .shelf-top { width: 100%; justify-content: center; flex-wrap: wrap; row-gap: 6px; }
+  .tray { align-self: center; }
+}
+@media (max-width: 340px) {
+  .model { display: none; }  /* 아주 좁은 화면에서는 모델 배지를 접어서 트레이가 한 줄에 들어오게 한다 */
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

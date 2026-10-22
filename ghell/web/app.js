@@ -343,6 +343,7 @@ function makeChat(body, _arg, opt = {}) {
             const n = trail.children.length;
             answer.append(h("div", { class: "meta" }, [n ? `조회 ${n}번` : "", s].filter(Boolean).join(", ")));
             if (wantVoice) speak(data.text);
+            refreshUsage();
           }
           if (ev === "proposals") data.forEach((p) => turn.append(propEl(p)));
           if (ev === "error") answer.append(h("p", { class: "err" }, data.error));
@@ -680,6 +681,21 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !launcher.hidden) closeLauncher();
 });
 $("#desktop").addEventListener("pointerdown", (e) => { if (e.target.id === "desktop" || e.target.id === "windows") closeLauncher(); });
+
+// ---------- 트레이: 쓰는 모델·오늘 비용 ----------
+const MODEL_LABEL = { "claude-opus-5-5[1m]": "Opus 5.5", "claude-sonnet-5": "Sonnet 5", "claude-haiku-4-5-20251001": "Haiku 4.5" };
+function modelLabel(id) { return MODEL_LABEL[id] || id?.replace(/^claude-/, "").replace(/\[1m\]$/, "") || ""; }
+async function refreshUsage() {
+  try {
+    const u = await getJSON("/api/usage");
+    const el = $("#tray-model");
+    if (!u.model) { el.replaceChildren(); el.title = "궬이 아직 오늘 답한 적이 없습니다."; return; }
+    el.replaceChildren(h("span", { class: "dot" }), `${modelLabel(u.model)} · $${u.cost_usd.toFixed(3)}`);
+    el.title = `오늘 ${u.answers}번 답함, 마지막 모델 ${modelLabel(u.model)}, 합산 비용 $${u.cost_usd.toFixed(4)}(터미널 ask 포함)`;
+  } catch {}
+}
+refreshUsage();
+setInterval(refreshUsage, 60000);
 
 // ---------- 시계 ----------
 function tick() {
