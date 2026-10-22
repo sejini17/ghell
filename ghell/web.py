@@ -93,6 +93,20 @@ def list_chats(admin, n=30):
     return sorted(rows, key=lambda r: r.get("ts", ""), reverse=True)[:n]
 
 
+def rename_chat(session, title):
+    with _idx_lock:
+        idx = _read_index()
+        e = idx.get(session)
+        if not isinstance(e, dict):
+            return None
+        e["title"] = title.strip()[:60] or e.get("title", "")
+        try:
+            _index_file().write_text(json.dumps(idx, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        return {"session": session, "title": e["title"]}
+
+
 # 답하는 중인 두뇌 프로세스(세션별). 화면의 '중단'이 여기에 SIGTERM을 보낸다.
 _running = {}
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
@@ -211,6 +225,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "토큰이 맞지 않습니다"})
         if u.path == "/api/ask":
             return self._ask(self._json())
+        if u.path == "/api/chats/rename":
+            d = self._json()
+            e = _read_index().get(d.get("session", ""))
+            if isinstance(e, dict) and e.get("mode") == "admin" and not self._is_admin():
+                return self._send(401, {"error": "관리자 대화는 잠금을 풀어야 바꿀 수 있습니다"})
+            r = rename_chat(d.get("session", ""), str(d.get("title") or ""))
+            return self._send(200 if r else 404, r or {"error": "대화를 찾을 수 없습니다"})
         if u.path == "/api/cancel":
             p = _running.get(self._json().get("session", ""))
             if p:
@@ -310,7 +331,8 @@ class Handler(BaseHTTPRequestHandler):
             if admin:
                 kw["admin"] = True
             model = d.get("model") if _MODEL_RE.fullmatch(str(d.get("model") or "")) else None
-            answer, info = brain.ask(question, session, voice=bool(d.get("voice")), model=model,
+            effort = d.get("effort") if d.get("effort") in ("low", "medium", "high", "xhigh", "max") else None
+            answer, info = brain.ask(question, session, voice=bool(d.get("voice")), model=model, effort=effort,
                                      on_event=_brain_events(session, emit), **kw)
             _admin_chats[session] = kw["claude_session"]
             _save_chats()

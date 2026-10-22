@@ -106,7 +106,7 @@ def _admin_read_denies():
 
 
 def ask(question, session, voice=False, on_step=None, admin=False, claude_session=None, resume=False,
-        model=None, on_event=None):
+        model=None, on_event=None, effort=None):
     """admin=True면 관리자 모드(코드 읽기 + 수정안 제안). claude_session(uuid)을 주면 대화를 이어 간다.
 
     model: 이번 질문에 쓸 모델(없으면 설정값). on_event(kind, data)는 화면용 실시간 알림:
@@ -141,6 +141,8 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
     model = model or (b.get("admin_model") if admin else None) or b.get("model")
     if model:
         argv += ["--model", model]
+    if effort in ("low", "medium", "high", "xhigh", "max"):
+        argv += ["--effort", effort]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             stdin=subprocess.DEVNULL, cwd=str(cwd))
     emit = on_event or (lambda kind, data: None)

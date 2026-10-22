@@ -305,7 +305,9 @@ function makeChat(body, _arg, opt = {}) {
   // 입력 기록(↑/↓), 모델 선택, 이 화면에서 쓴 비용, 스크롤 따라가기
   const histKey = admin ? "ghell-hist-admin" : "ghell-hist-chat";
   const modelKey = admin ? "ghell-model-admin" : "ghell-model-chat";
+  const effortKey = admin ? "ghell-effort-admin" : "ghell-effort-chat";
   let hist = store.get(histKey, []), hpos = -1, model = store.get(modelKey, ""), costSum = 0, follow = true;
+  let effort = store.get(effortKey, ""), transcript = [], lastAnswer = "";  // transcript: 내보내기용 원문 질문·답
   log.addEventListener("scroll", () => { follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60; });
   const stick = () => { if (follow) log.scrollTop = log.scrollHeight; };
   ta.addEventListener("keydown", (e) => {
@@ -331,7 +333,7 @@ function makeChat(body, _arg, opt = {}) {
   renderInfo();
 
   function renderInfo() {
-    info.textContent = [model ? `모델 ${model}` : "", costSum ? `$${costSum.toFixed(3)}` : ""].filter(Boolean).join(" · ");
+    info.textContent = [model ? `모델 ${model}` : "", effort ? `강도 ${effort}` : "", costSum ? `$${costSum.toFixed(3)}` : ""].filter(Boolean).join(" · ");
   }
   function note(text) { empty.remove(); log.append(h("div", { class: "note-line" }, text)); stick(); }
   async function cancel() {
@@ -340,7 +342,7 @@ function makeChat(body, _arg, opt = {}) {
   }
   function newChat() {
     if (busy) return note("답하는 중에는 새 대화를 시작할 수 없습니다. 먼저 중단하세요.");
-    session = null; store.set(restoreKey, null); costSum = 0; follow = true;
+    session = null; store.set(restoreKey, null); costSum = 0; follow = true; transcript = []; lastAnswer = "";
     log.replaceChildren(empty);
     listBox.hidden = true; renderInfo(); ta.focus();
   }
@@ -361,10 +363,41 @@ function makeChat(body, _arg, opt = {}) {
   async function openChat(id) {
     if (busy) return;
     listBox.hidden = true;
-    log.replaceChildren(); session = null; costSum = 0; follow = true;
+    log.replaceChildren(); session = null; costSum = 0; follow = true; transcript = []; lastAnswer = "";
     await restore(id);
     if (!session) { log.append(empty); note("이 대화의 기록을 찾지 못했습니다."); }
     renderInfo();
+  }
+  async function renameChat(title) {
+    if (!session) return note("아직 시작한 대화가 없습니다. 먼저 질문을 하세요.");
+    if (!title) return note("/rename <새 제목>");
+    try {
+      const r = await postJSON("/api/chats/rename", { session, title });
+      if (r.status === 401) { opt.onLocked?.(); return; }
+      const d = await r.json();
+      note(d.error ? d.error : `대화 제목을 '${d.title}'(으)로 바꿨습니다.`);
+    } catch (e) { note(e.message); }
+  }
+  function exportChat() {
+    if (!transcript.length) return note("내보낼 대화가 없습니다.");
+    const text = transcript.map((t) => `## ${t.q}\n\n${t.a}\n`).join("\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+    const a = h("a", { href: url, download: `ghell-${session || "chat"}.md` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    note("대화를 마크다운 파일로 내려받았습니다.");
+  }
+  async function copyLast() {
+    if (!lastAnswer) return note("복사할 답이 없습니다.");
+    try { await navigator.clipboard.writeText(lastAnswer); note("마지막 답을 복사했습니다."); } catch { note("복사하지 못했습니다."); }
+  }
+  function statusNote() {
+    note([`대화: ${session || "(아직 없음)"}`, `모델: ${model || "기본값"}`, `추론 강도: ${effort || "기본값"}`,
+      `이 화면에서 쓴 비용: $${costSum.toFixed(4)}`, `주고받은 질문: ${transcript.length}개`].join("\n"));
+  }
+  function planAsk(req) {
+    if (!req) return note("/plan <요청>  고치기 전에 계획부터 세우게 합니다.");
+    ask(`먼저 아무것도 고치지 말고, 어떻게 할지 계획만 세워서 알려 줘. 내가 동의하면 그때 수정안을 내 줘.\n\n${req}`, { via: "계획" });
   }
   // 슬래시 명령. 아는 명령만 처리하고, 나머지는 그냥 질문으로 보낸다.
   function slash(line) {
@@ -378,7 +411,18 @@ function makeChat(body, _arg, opt = {}) {
       else if (arg === "default") { model = ""; store.set(modelKey, model); renderInfo(); note("기본 모델로 돌아갑니다."); }
       else if (!/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$/.test(arg)) note("모델 이름이 올바르지 않습니다.");
       else { model = arg; store.set(modelKey, model); renderInfo(); note(`다음 질문부터 ${model} 모델을 씁니다.`); }
-    } else if (cmd === "/help") note("/new, /clear  새 대화\n/model [이름|default]  모델 보기·바꾸기\n/cost  이 대화의 비용\n/stop  답하는 중 멈춤(Esc도 됩니다)\n↑ ↓  이전에 입력한 질문 불러오기");
+    } else if (cmd === "/effort") {
+      if (!arg) note(`추론 강도: ${effort || "기본값"}\n바꾸기: /effort low | medium | high | xhigh | max, 기본값으로: /effort default`);
+      else if (arg === "default") { effort = ""; store.set(effortKey, effort); renderInfo(); note("추론 강도를 기본값으로 돌립니다."); }
+      else if (!["low", "medium", "high", "xhigh", "max"].includes(arg)) note("low, medium, high, xhigh, max 중에서 고르세요.");
+      else { effort = arg; store.set(effortKey, effort); renderInfo(); note(`다음 질문부터 추론 강도 ${arg}로 답합니다.`); }
+    } else if (cmd === "/rename") renameChat(arg);
+    else if (cmd === "/export") exportChat();
+    else if (cmd === "/copy") copyLast();
+    else if (cmd === "/status") statusNote();
+    else if (cmd === "/plan") planAsk(arg);
+    else if (cmd === "/compact") return false;  // 맥락 요약은 claude가 직접 처리하므로 그대로 질문으로 보낸다
+    else if (cmd === "/help") note("/new, /clear  새 대화\n/model [이름|default]  모델 보기·바꾸기\n/effort [low|medium|high|xhigh|max|default]  추론 강도\n/plan <요청>  고치기 전에 계획부터\n/compact  지금까지의 대화를 요약해 맥락 줄이기\n/rename <제목>  대화 제목 바꾸기\n/export  대화를 마크다운으로 저장\n/copy  마지막 답 복사\n/status, /cost  현재 상태, 이 대화의 비용\n/stop  답하는 중 멈춤(Esc도 됩니다)\n↑ ↓  이전에 입력한 질문 불러오기");
     else return false;
     return true;
   }
@@ -403,7 +447,7 @@ function makeChat(body, _arg, opt = {}) {
     const steps = {};
     const paint = () => { raf = 0; answer.innerHTML = md(streamed); stick(); };
     try {
-      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice, model: model || undefined });
+      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice, model: model || undefined, effort: effort || undefined });
       if (r.status === 401) { opt.onLocked?.(); throw new Error("관리자 잠금이 풀려 있지 않습니다."); }
       const reader = r.body.getReader();
       const dec = new TextDecoder();
@@ -431,6 +475,7 @@ function makeChat(body, _arg, opt = {}) {
             if (raf) { cancelAnimationFrame(raf); raf = 0; }
             const cancelled = !!data.info?.cancelled;
             if (cancelled) answer.innerHTML = md(streamed); else answer.innerHTML = md(data.text);
+            lastAnswer = cancelled ? streamed : data.text; transcript.push({ q: question, a: lastAnswer });
             addCopy(answer);
             const s = data.info?.duration_ms ? `${(data.info.duration_ms / 1000).toFixed(0)}초` : "";
             const n = trail.children.length;
@@ -599,7 +644,11 @@ function makeChat(body, _arg, opt = {}) {
       renderInfo();
       empty.remove();
       let last = null;
-      for (const t of turns) { last = buildTurn(t); log.append(last); }
+      for (const t of turns) {
+        last = buildTurn(t); log.append(last);
+        transcript.push({ q: t.question, a: t.answer?.text || "" });
+        if (t.answer?.text) lastAnswer = t.answer.text;
+      }
       props.forEach((p) => last?.append(propEl(p)));
       showApplyAll();
       log.scrollTop = log.scrollHeight;
