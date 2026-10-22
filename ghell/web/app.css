@@ -389,6 +389,24 @@ button.model.low { color: #E07090; }
 }
 #usage-pop[hidden] { display: none; }
 #usage-pop h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+
+/* ---------- 명령 메뉴 ---------- */
+.composer { position: relative; }
+.composer .cmd-btn {
+  width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--pearl);
+  color: var(--tide-ink); cursor: pointer; flex: none; font: 600 18px var(--mono);
+}
+.composer .cmd-btn:hover { border-color: var(--tide); }
+.cmd-menu {
+  position: absolute; left: 14px; bottom: calc(100% - 6px); width: min(340px, calc(100% - 28px)); max-height: 50vh; overflow: auto;
+  background: var(--pearl); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 4px; z-index: 20;
+}
+.cmd-menu[hidden] { display: none; }
+.cmd-item { display: flex; gap: 12px; align-items: baseline; width: 100%; text-align: left; padding: 7px 12px; border: 0; border-radius: 8px; background: none; cursor: pointer; color: var(--ink); }
+.cmd-item:hover { background: var(--pearl-2); }
+.cmd-item b { font: 600 13px var(--mono); min-width: 5.5em; color: var(--tide-ink); }
+.cmd-item span { font-size: 13px; color: var(--ink-2); }
+.cmd-item.back b { color: var(--ink-2); }
 .usage-row { margin-bottom: 12px; }
 .usage-head { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 4px; }
 .usage-note { font-size: 12px; color: var(--ink-2); margin-top: 3px; }

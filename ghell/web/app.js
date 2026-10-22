@@ -301,7 +301,9 @@ function makeChat(body, _arg, opt = {}) {
   const send = h("button", { class: "btn", type: "submit" }, "묻기");
   const stop = h("button", { class: "btn danger", type: "button", hidden: true, onclick: () => cancel() }, "중단");
   const mic = h("button", { class: "mic", type: "button", "data-mic": "chat", "aria-label": "말로 묻기" }, svgUse("i-mic"));
-  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, ta, mic, stop, send);
+  const cmdMenu = h("div", { class: "cmd-menu", hidden: true, role: "menu" });
+  const cmdBtn = h("button", { class: "cmd-btn", type: "button", "aria-label": "명령 목록", title: "명령 목록" }, "/");
+  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, cmdMenu, ta, cmdBtn, mic, stop, send);
   // 입력 기록(↑/↓), 모델 선택, 이 화면에서 쓴 비용, 스크롤 따라가기
   const histKey = admin ? "ghell-hist-admin" : "ghell-hist-chat";
   const modelKey = admin ? "ghell-model-admin" : "ghell-model-chat";
@@ -368,6 +370,45 @@ function makeChat(body, _arg, opt = {}) {
     if (!session) { log.append(empty); note("이 대화의 기록을 찾지 못했습니다."); }
     renderInfo();
   }
+  // 명령 메뉴: '/' 버튼을 누르거나 입력창에 '/'를 치면 명령 목록이 뜨고, 눌러서 실행한다.
+  const CMDS = [
+    { c: "/new", d: "새 대화 시작" },
+    { c: "/model", d: "모델 바꾸기", sub: [["opus"], ["sonnet"], ["haiku"], ["default", "기본값으로"]] },
+    { c: "/effort", d: "추론 강도", sub: [["low", "빠르게"], ["medium"], ["high"], ["xhigh"], ["max", "가장 깊게"], ["default", "기본값으로"]] },
+    { c: "/plan", d: "고치기 전에 계획부터", arg: true },
+    { c: "/compact", d: "대화를 요약해 맥락 줄이기" },
+    { c: "/rename", d: "대화 제목 바꾸기", arg: true },
+    { c: "/export", d: "마크다운 파일로 저장" },
+    { c: "/copy", d: "마지막 답 복사" },
+    { c: "/status", d: "현재 상태 보기" },
+    { c: "/cost", d: "이 대화에 쓴 비용" },
+    { c: "/stop", d: "답하는 중 멈춤" },
+    { c: "/help", d: "명령 설명 보기" },
+  ];
+  function closeCmd() { cmdMenu.hidden = true; }
+  function openCmd(filter = "") {
+    const list = CMDS.filter((x) => x.c.startsWith(filter.toLowerCase()));
+    if (!list.length) return closeCmd();
+    cmdMenu.hidden = false;
+    cmdMenu.replaceChildren(...list.map((x) =>
+      h("button", { class: "cmd-item", type: "button", onclick: () => pickCmd(x) }, h("b", {}, x.c), h("span", {}, x.d))));
+  }
+  function pickCmd(x) {
+    if (x.sub) {  // 값을 고르는 명령은 선택지를 버튼으로 보여 준다
+      cmdMenu.replaceChildren(
+        h("button", { class: "cmd-item back", type: "button", onclick: () => openCmd() }, h("b", {}, "←"), h("span", {}, `${x.c} · ${x.d}`)),
+        ...x.sub.map(([v, label]) => h("button", { class: "cmd-item", type: "button", onclick: () => { closeCmd(); ta.value = ""; ask(`${x.c} ${v}`); } },
+          h("b", {}, v), h("span", {}, label || ""))));
+      return;
+    }
+    closeCmd();
+    if (x.arg) { ta.value = x.c + " "; ta.focus(); return; }  // 내용이 필요한 명령은 입력창에 채워 준다
+    ta.value = ""; ask(x.c);
+  }
+  ta.addEventListener("input", () => { if (/^\/\S*$/.test(ta.value)) openCmd(ta.value); else closeCmd(); });
+  cmdBtn.addEventListener("click", () => (cmdMenu.hidden ? openCmd() : closeCmd()));
+  document.addEventListener("pointerdown", (e) => { if (!cmdMenu.hidden && !e.target.closest(".cmd-menu, .cmd-btn")) closeCmd(); });
+
   async function renameChat(title) {
     if (!session) return note("아직 시작한 대화가 없습니다. 먼저 질문을 하세요.");
     if (!title) return note("/rename <새 제목>");
