@@ -355,3 +355,24 @@ pre.diff span { display: block; }
 .checks .ok { color: var(--kelp); }
 .checks .bad { color: var(--urchin); }
 .checks pre { font: 12px var(--mono); white-space: pre-wrap; color: var(--ink); }
+
+/* ---------- 대화창 보강: 상단 바, 이전 대화, 슬래시 안내, 도구 결과, 복사 ---------- */
+.chat-bar { display: flex; gap: 6px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); flex: none; }
+.chat-bar .btn { padding: 4px 12px; font-size: 13px; }
+.chat-info { font-size: 12px; color: var(--ink-2); }
+.chat-list { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--line); background: var(--pearl-2); flex: none; }
+.chat-item { display: flex; gap: 12px; justify-content: space-between; width: 100%; text-align: left; padding: 8px 16px; border: 0; background: none; cursor: pointer; }
+.chat-item:hover, .chat-item.cur { background: var(--line); }
+.chat-item b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-item span { font-size: 12px; color: var(--ink-2); flex: none; font-variant-numeric: tabular-nums; }
+.note-line { margin: 0 0 14px; font-size: 13px; color: var(--ink-2); white-space: pre-wrap; text-align: center; }
+.step details.result { margin: 2px 0 4px; }
+.step details.result summary { cursor: pointer; font-size: 12px; color: var(--ink-2); }
+.step details.result.bad summary { color: var(--urchin); }
+.step details.result pre { font: 12px/1.45 var(--mono); max-height: 14em; overflow: auto; white-space: pre-wrap; background: var(--pearl-2); padding: 8px 10px; border-radius: 8px; margin: 4px 0 0; }
+.a pre { position: relative; }
+.a pre .copy {
+  position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 12px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--pearl); color: var(--ink-2); cursor: pointer; opacity: 0;
+}
+.a pre:hover .copy, .a pre .copy:focus-visible { opacity: 1; }
