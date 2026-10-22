@@ -50,7 +50,7 @@ def main(argv):
         raise SystemExit("xdotool 이 없습니다(pacman -S xdotool)")
     if not CHAT:
         raise SystemExit("KAKAO_SELF_CHAT 환경변수에 '나와의 채팅' 대화방 이름을 지정하세요")
-    ids = x("search", "--name", WIN, check=False).split()
+    ids = x("search", "--onlyvisible", "--name", WIN, check=False).split()
     if not ids:
         raise SystemExit("카카오톡 창을 찾지 못했습니다. wine 으로 카카오톡을 먼저 실행하세요")
     win = ids[-1]
