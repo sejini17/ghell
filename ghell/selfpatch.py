@@ -95,6 +95,30 @@ def apply(session, pid, via="web"):
     return {"applied": True, "checks_ok": ok, "checks": results}
 
 
+def apply_all(session, via="web"):
+    """대기 중인 수정안을 만든 순서대로 전부 적용한다. 검사(문법·테스트)는 마지막에 한 번만 돌린다."""
+    results = []
+    for p in [x for x in proposals.load(session) if x.get("kind") == "patch"]:
+        logbook.write("user", "approve", "", session=session, proposal={k: p[k] for k in ("id", "path", "why")}, via=via)
+        try:
+            target = _target(p["path"])
+            after = _apply_text(target, p["old"], p["new"])
+        except PatchError as e:
+            proposals.remove(session, p["id"])
+            results.append({"id": p["id"], "path": p["path"], "applied": False, "error": str(e)})
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".ghell-tmp")
+        tmp.write_text(after, encoding="utf-8")
+        os.replace(tmp, target)
+        proposals.remove(session, p["id"])
+        results.append({"id": p["id"], "path": p["path"], "applied": True})
+    ok, out = checks() if any(r["applied"] for r in results) else (True, [])
+    logbook.write("ghell", "self_patch_all", "", session=session, applied=sum(r["applied"] for r in results),
+                  failed=sum(not r["applied"] for r in results), checks_ok=ok, via=via)
+    return {"results": results, "checks_ok": ok, "checks": out}
+
+
 # ---------- 저장소 단위 작업(관리자 창 버튼) ----------
 
 def _git(*args, timeout=60):

@@ -440,7 +440,7 @@ function makeChat(body, _arg, opt = {}) {
             if (wantVoice && !cancelled) speak(data.text);
             refreshUsage();
           }
-          if (ev === "proposals") data.forEach((p) => turn.append(propEl(p)));
+          if (ev === "proposals") { data.forEach((p) => turn.append(propEl(p))); showApplyAll(); }
           if (ev === "error") answer.append(h("p", { class: "err" }, data.error));
           stick();
         }
@@ -487,8 +487,10 @@ function makeChat(body, _arg, opt = {}) {
     const no = h("button", { class: "btn ghost", onclick: () => decide("reject") }, "거절");
     const acts = h("div", { class: "acts" }, ok, no);
     box.append(acts);
+    box.dataset.pid = p.id; box.dataset.pending = "1";
     async function decide(act) {
       ok.disabled = no.disabled = true;
+      delete box.dataset.pending; showApplyAll();
       const d = await (await postJSON(`/api/proposals/${p.id}/${act}`, { session })).json();
       if (act === "reject") { acts.replaceChildren(h("span", { class: "why" }, "거절했습니다.")); return; }
       if (d.error || !d.applied) { acts.replaceChildren(h("span", { class: "err" }, d.error || "적용하지 못했습니다.")); return; }
@@ -498,6 +500,46 @@ function makeChat(body, _arg, opt = {}) {
       opt.onChanged?.();
     }
     return box;
+  }
+
+  // 대기 중인 수정안이 둘 이상이면 '모두 적용' 카드를 대화 맨 아래에 하나 둔다.
+  let allBox = null;
+  function showApplyAll() {
+    allBox?.remove(); allBox = null;
+    const pend = [...log.querySelectorAll(".prop.patch[data-pending]")];
+    const n = new Set(pend.map((b) => b.dataset.pid)).size;  // 질문마다 같은 수정안이 다시 그려지므로 id로 센다
+    if (!admin || n < 2) return;
+    const out = h("div", { class: "checks" });
+    const btn = h("button", { class: "btn", onclick: applyAll }, `수정안 ${n}개 모두 적용`);
+    allBox = h("div", { class: "prop patch apply-all" },
+      h("div", { class: "risk" }, "한 번에 적용"),
+      h("div", { class: "why" }, "대기 중인 수정안을 만든 순서대로 적용하고, 검사는 마지막에 한 번만 돌립니다."),
+      h("div", { class: "acts" }, btn), out);
+    log.append(allBox);
+    log.scrollTop = log.scrollHeight;
+    async function applyAll() {
+      btn.disabled = true; btn.textContent = "적용하는 중…";
+      try {
+        const r = await postJSON("/api/admin/apply_all", { session });
+        if (r.status === 401) { opt.onLocked?.(); return; }
+        const d = await r.json();
+        for (const x of d.results || []) {
+          for (const box of log.querySelectorAll(`.prop.patch[data-pid="${x.id}"]`)) {
+            delete box.dataset.pending;
+            box.querySelector(".acts")?.replaceChildren(h("span", { class: x.applied ? "why" : "err" }, x.applied ? "적용했습니다." : x.error));
+          }
+        }
+        const okN = (d.results || []).filter((x) => x.applied).length;
+        const failN = (d.results || []).length - okN;
+        btn.textContent = `${okN}개 적용${failN ? `, ${failN}개 실패` : ""}`;
+        out.replaceChildren(...(d.checks || []).map((c) =>
+          h("div", { class: c.ok ? "ok" : "bad" }, `${c.ok ? "통과" : "실패"}  ${c.name}`, !c.ok && c.output ? h("pre", {}, c.output) : null)));
+        opt.onChanged?.();
+      } catch (e) {
+        out.replaceChildren(h("p", { class: "err" }, e.message));
+        btn.disabled = false; btn.textContent = "다시 시도";
+      }
+    }
   }
 
   function propEl(p) {
@@ -559,6 +601,7 @@ function makeChat(body, _arg, opt = {}) {
       let last = null;
       for (const t of turns) { last = buildTurn(t); log.append(last); }
       props.forEach((p) => last?.append(propEl(p)));
+      showApplyAll();
       log.scrollTop = log.scrollHeight;
     } catch (e) { console.warn("대화 복원 실패", e); }
   }
