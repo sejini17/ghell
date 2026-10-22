@@ -7,6 +7,7 @@
 """
 
 import json
+import re
 import secrets
 import shutil
 import subprocess
@@ -56,6 +57,57 @@ _admin_chats = _load_chats()  # 궬 세션 -> claude 세션 uuid(관리자 대�
 
 def _new_session():
     return datetime.now().strftime("%H%M%S-") + uuid.uuid4().hex[:4]
+
+
+# 대화 목록(제목·시각). 내용은 실행 기록에서 복원하므로 여기엔 목록용 메타만 둔다.
+_idx_lock = threading.Lock()
+
+
+def _index_file():
+    return config.data_dir() / "chat_index.json"
+
+
+def _read_index():
+    try:
+        d = json.loads(_index_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _touch_chat(session, question, admin):
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    with _idx_lock:
+        idx = _read_index()
+        e = idx.setdefault(session, {"mode": "admin" if admin else "chat", "title": question[:60]})
+        e["ts"] = now
+        try:
+            _index_file().write_text(json.dumps(idx, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def list_chats(admin, n=30):
+    mode = "admin" if admin else "chat"
+    rows = [{"session": k, **v} for k, v in _read_index().items() if isinstance(v, dict) and v.get("mode") == mode]
+    return sorted(rows, key=lambda r: r.get("ts", ""), reverse=True)[:n]
+
+
+# 답하는 중인 두뇌 프로세스(세션별). 화면의 '중단'이 여기에 SIGTERM을 보낸다.
+_running = {}
+_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
+
+
+def _brain_events(session, emit):
+    def on_event(kind, data):
+        if kind == "proc":
+            if data is None:
+                _running.pop(session, None)
+            else:
+                _running[session] = data
+        else:
+            emit(kind, data)
+    return on_event
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -140,6 +192,11 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/admin/status":
                 return self._send(200, selfpatch.status())
             return self._send(404, {"error": "없는 경로"})
+        if u.path == "/api/chats":
+            admin = q.get("mode") == "admin"
+            if admin and not self._is_admin():
+                return self._send(401, {"error": "관리자 잠금이 풀려 있지 않습니다"})
+            return self._send(200, list_chats(admin))
         if u.path == "/api/proposals":
             return self._send(200, proposals.load(q.get("session", "")))
         if u.path == "/api/config":
@@ -154,6 +211,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "토큰이 맞지 않습니다"})
         if u.path == "/api/ask":
             return self._ask(self._json())
+        if u.path == "/api/cancel":
+            p = _running.get(self._json().get("session", ""))
+            if p:
+                p.terminate()
+            return self._send(200, {"cancelled": bool(p)})
         if u.path == "/api/admin/login":
             tok, why = auth.login(self._json().get("password", ""))
             logbook.write("user", "admin_login", "", session="admin", ok=bool(tok), via=self._via())
@@ -239,13 +301,15 @@ class Handler(BaseHTTPRequestHandler):
 
         emit("session", {"session": session})
         logbook.write("user", "admin_ask" if admin else "ask", "", session=session, question=question, via=self._via())
+        _touch_chat(session, question, admin)
         try:
             cs = _admin_chats.get(session)  # 일반 대화도 관리자 대화처럼 claude 세션을 이어 간다
             kw = {"claude_session": cs or str(uuid.uuid4()), "resume": bool(cs)}
             if admin:
                 kw["admin"] = True
-            answer, info = brain.ask(question, session, voice=bool(d.get("voice")),
-                                     on_step=lambda n, i: emit("step", {"name": n, "input": i}), **kw)
+            model = d.get("model") if _MODEL_RE.fullmatch(str(d.get("model") or "")) else None
+            answer, info = brain.ask(question, session, voice=bool(d.get("voice")), model=model,
+                                     on_event=_brain_events(session, emit), **kw)
             _admin_chats[session] = kw["claude_session"]
             _save_chats()
             logbook.write("agent", "answer", "", session=session, answer=answer, **info)

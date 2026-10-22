@@ -273,7 +273,7 @@ function groupTurns(entries) {
     } else if (r.actor === "agent" && STEP_ACTIONS.has(r.action)) {
       cur.steps.push({ name: r.action, input: { ...(r.args || {}), why: r.why } });
     } else if (r.actor === "agent" && r.action === "answer") {
-      cur.answer = { text: r.answer, info: { duration_ms: r.duration_ms } };
+      cur.answer = { text: r.answer, info: { duration_ms: r.duration_ms, total_cost_usd: r.total_cost_usd, cancelled: r.cancelled } };
     } else if (r.actor === "ghell" && r.action === "error") {
       cur.error = r.error;
     }
@@ -297,20 +297,99 @@ function makeChat(body, _arg, opt = {}) {
                      : "설치나 설정 변경이 필요하면 먼저 제안하고, 승인하실 때만 실행합니다."),
     h("div", { class: "suggest" }, suggestions.map((s) => h("button", { class: "chip", onclick: () => ask(s) }, s))));
   log.append(empty);
-  const ta = h("textarea", { rows: 1, placeholder: "궬에게 묻기", "aria-label": "질문" });
+  const ta = h("textarea", { rows: 1, placeholder: "궬에게 묻기 (/help 로 명령 보기)", "aria-label": "질문" });
   const send = h("button", { class: "btn", type: "submit" }, "묻기");
+  const stop = h("button", { class: "btn danger", type: "button", hidden: true, onclick: () => cancel() }, "중단");
   const mic = h("button", { class: "mic", type: "button", "data-mic": "chat", "aria-label": "말로 묻기" }, svgUse("i-mic"));
-  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, ta, mic, send);
-  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, ta, mic, stop, send);
+  // 입력 기록(↑/↓), 모델 선택, 이 화면에서 쓴 비용, 스크롤 따라가기
+  const histKey = admin ? "ghell-hist-admin" : "ghell-hist-chat";
+  const modelKey = admin ? "ghell-model-admin" : "ghell-model-chat";
+  let hist = store.get(histKey, []), hpos = -1, model = store.get(modelKey, ""), costSum = 0, follow = true;
+  log.addEventListener("scroll", () => { follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60; });
+  const stick = () => { if (follow) log.scrollTop = log.scrollHeight; };
+  ta.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    else if (e.key === "Escape" && busy) { e.preventDefault(); cancel(); }
+    else if (e.key === "ArrowUp" && hist.length && (!ta.value || (hpos >= 0 && ta.selectionStart === 0))) {
+      e.preventDefault(); hpos = Math.min(hpos + 1, hist.length - 1); ta.value = hist[hist.length - 1 - hpos];
+    } else if (e.key === "ArrowDown" && hpos >= 0) {
+      e.preventDefault(); hpos--; ta.value = hpos < 0 ? "" : hist[hist.length - 1 - hpos];
+    }
+  });
   ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
   const repoBar = admin ? opt.repoBar : null;
-  body.append(h("div", { class: "chat" }, log, repoBar, form));
+  const info = h("span", { class: "chat-info" });
+  const bar = h("div", { class: "chat-bar" },
+    h("button", { class: "btn ghost", type: "button", onclick: () => newChat() }, "새 대화"),
+    h("button", { class: "btn ghost", type: "button", onclick: () => toggleList() }, "이전 대화"),
+    h("span", { style: "flex:1" }), info);
+  const listBox = h("div", { class: "chat-list", hidden: true });
+  body.append(h("div", { class: "chat" }, bar, listBox, log, repoBar, form));
   setTimeout(() => ta.focus(), 30);
+  renderInfo();
+
+  function renderInfo() {
+    info.textContent = [model ? `모델 ${model}` : "", costSum ? `$${costSum.toFixed(3)}` : ""].filter(Boolean).join(" · ");
+  }
+  function note(text) { empty.remove(); log.append(h("div", { class: "note-line" }, text)); stick(); }
+  async function cancel() {
+    if (!busy || !session) return;
+    try { await postJSON("/api/cancel", { session }); } catch {}
+  }
+  function newChat() {
+    if (busy) return note("답하는 중에는 새 대화를 시작할 수 없습니다. 먼저 중단하세요.");
+    session = null; store.set(restoreKey, null); costSum = 0; follow = true;
+    log.replaceChildren(empty);
+    listBox.hidden = true; renderInfo(); ta.focus();
+  }
+  async function toggleList() {
+    if (!listBox.hidden) { listBox.hidden = true; return; }
+    listBox.hidden = false;
+    listBox.replaceChildren(h("div", { class: "pane" }, "불러오는 중…"));
+    try {
+      const r = await api("/api/chats?mode=" + (admin ? "admin" : "chat"));
+      if (r.status === 401) { listBox.hidden = true; opt.onLocked?.(); return; }
+      const list = await r.json();
+      listBox.replaceChildren(...(list.length ? list.map((c) =>
+        h("button", { class: `chat-item${c.session === session ? " cur" : ""}`, type: "button", onclick: () => openChat(c.session) },
+          h("b", {}, c.title || "(제목 없음)"), h("span", {}, (c.ts || "").slice(5, 16).replace("T", " ")))) :
+        [h("div", { class: "pane" }, "이전 대화가 아직 없습니다.")]));
+    } catch (e) { listBox.replaceChildren(h("div", { class: "pane err" }, e.message)); }
+  }
+  async function openChat(id) {
+    if (busy) return;
+    listBox.hidden = true;
+    log.replaceChildren(); session = null; costSum = 0; follow = true;
+    await restore(id);
+    if (!session) { log.append(empty); note("이 대화의 기록을 찾지 못했습니다."); }
+    renderInfo();
+  }
+  // 슬래시 명령. 아는 명령만 처리하고, 나머지는 그냥 질문으로 보낸다.
+  function slash(line) {
+    const [cmd, ...rest] = line.split(/\s+/);
+    const arg = rest.join(" ");
+    if (cmd === "/clear" || cmd === "/new") newChat();
+    else if (cmd === "/stop") cancel();
+    else if (cmd === "/cost") note(`이 화면에서 이 대화에 쓴 비용: $${costSum.toFixed(4)}`);
+    else if (cmd === "/model") {
+      if (!arg) note(`쓰는 모델: ${model || "기본값"}\n바꾸기: /model opus, /model sonnet, /model haiku, 정확한 모델 이름도 됩니다. 기본값으로: /model default`);
+      else if (arg === "default") { model = ""; store.set(modelKey, model); renderInfo(); note("기본 모델로 돌아갑니다."); }
+      else if (!/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}$/.test(arg)) note("모델 이름이 올바르지 않습니다.");
+      else { model = arg; store.set(modelKey, model); renderInfo(); note(`다음 질문부터 ${model} 모델을 씁니다.`); }
+    } else if (cmd === "/help") note("/new, /clear  새 대화\n/model [이름|default]  모델 보기·바꾸기\n/cost  이 대화의 비용\n/stop  답하는 중 멈춤(Esc도 됩니다)\n↑ ↓  이전에 입력한 질문 불러오기");
+    else return false;
+    return true;
+  }
 
   async function ask(question, opts = {}) {
     question = (question || "").trim();
-    if (!question || busy) return;
-    busy = true; send.disabled = true; ta.value = ""; ta.style.height = "auto";
+    if (!question) return;
+    if (question.startsWith("/") && slash(question)) { ta.value = ""; ta.style.height = "auto"; return; }
+    if (busy) return;
+    hist.push(question); hist = hist.slice(-50); store.set(histKey, hist); hpos = -1; follow = true;
+    busy = true; send.hidden = true; stop.hidden = false; ta.value = ""; ta.style.height = "auto";
     empty.remove();
     const trail = h("div", { class: "trail" });
     const thinking = h("div", { class: "thinking" }, "확인하는 중");
@@ -320,8 +399,11 @@ function makeChat(body, _arg, opt = {}) {
     log.append(turn);
     log.scrollTop = log.scrollHeight;
     const wantVoice = !!opts.voice || voiceOut;
+    let streamed = "", raf = 0;
+    const steps = {};
+    const paint = () => { raf = 0; answer.innerHTML = md(streamed); stick(); };
     try {
-      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice });
+      const r = await postJSON(admin ? "/api/admin/ask" : "/api/ask", { question, session, voice: wantVoice, model: model || undefined });
       if (r.status === 401) { opt.onLocked?.(); throw new Error("관리자 잠금이 풀려 있지 않습니다."); }
       const reader = r.body.getReader();
       const dec = new TextDecoder();
@@ -336,25 +418,39 @@ function makeChat(body, _arg, opt = {}) {
           const ev = /^event: (.*)$/m.exec(chunk)?.[1];
           const data = JSON.parse(/^data: (.*)$/m.exec(chunk)?.[1] || "{}");
           if (ev === "session") { session = data.session; store.set(restoreKey, session); }
-          if (ev === "step") trail.append(stepEl(data));
+          if (ev === "text") {  // 답이 흘러나오는 중
+            streamed += data.text; thinking.hidden = true;
+            if (!raf) raf = requestAnimationFrame(paint);
+          }
+          if (ev === "step") {  // 도구를 부르기 전의 중간 말은 지운다
+            streamed = ""; answer.replaceChildren(); thinking.hidden = false;
+            const el = stepEl(data); steps[data.id] = el; trail.append(el);
+          }
+          if (ev === "result" && steps[data.id]) attachResult(steps[data.id], data);
           if (ev === "answer") {
-            answer.innerHTML = md(data.text);
+            if (raf) { cancelAnimationFrame(raf); raf = 0; }
+            const cancelled = !!data.info?.cancelled;
+            if (cancelled) answer.innerHTML = md(streamed); else answer.innerHTML = md(data.text);
+            addCopy(answer);
             const s = data.info?.duration_ms ? `${(data.info.duration_ms / 1000).toFixed(0)}초` : "";
             const n = trail.children.length;
-            answer.append(h("div", { class: "meta" }, [n ? `조회 ${n}번` : "", s].filter(Boolean).join(", ")));
-            if (wantVoice) speak(data.text);
+            const cost = data.info?.total_cost_usd;
+            if (typeof cost === "number") { costSum += cost; renderInfo(); }
+            answer.append(h("div", { class: "meta" }, [cancelled ? "중단했습니다" : "", n ? `조회 ${n}번` : "", s, typeof cost === "number" ? `$${cost.toFixed(3)}` : ""].filter(Boolean).join(", ")));
+            if (wantVoice && !cancelled) speak(data.text);
             refreshUsage();
           }
           if (ev === "proposals") data.forEach((p) => turn.append(propEl(p)));
           if (ev === "error") answer.append(h("p", { class: "err" }, data.error));
-          log.scrollTop = log.scrollHeight;
+          stick();
         }
       }
     } catch (e) {
       answer.append(h("p", { class: "err" }, e.message));
     }
+    if (raf) cancelAnimationFrame(raf);
     thinking.remove();
-    busy = false; send.disabled = false;
+    busy = false; send.hidden = false; stop.hidden = true;
     ta.focus();
   }
 
@@ -362,9 +458,23 @@ function makeChat(body, _arg, opt = {}) {
     let what = "";
     if (name === "sys_read") what = (input.pipeline || [input.command || []]).map((s) => s.join(" ")).join(" | ");
     else if (name === "sys_propose") what = (input.command || []).join(" ");
-    else what = input.query || input.name || "";
-    const label = { sys_read: "조회", sys_propose: "제안", catalog_search: "도구 찾기", catalog_describe: "도구 보기" }[name] || name;
-    return h("div", { class: "step" }, h("span", { class: "tool" }, label), h("code", {}, what), input.why ? h("span", { class: "why" }, input.why) : null);
+    else if (name === "ghell_patch") what = input.path || "";
+    else what = input.query || input.name || input.file_path || input.pattern || input.path || "";
+    const label = { sys_read: "조회", sys_propose: "제안", catalog_search: "도구 찾기", catalog_describe: "도구 보기",
+      ghell_patch: "수정안", Read: "읽기", Grep: "검색", Glob: "파일 찾기" }[name] || name;
+    const el = h("div", { class: "step" }, h("span", { class: "tool" }, label), h("code", {}, what), input.why ? h("span", { class: "why" }, input.why) : null);
+    el._t0 = Date.now();
+    return el;
+  }
+
+  // 도구가 돌려준 결과를 접어서 붙인다(소요 시간 포함). sys_read 결과가 JSON이면 stdout만 보여 준다.
+  function attachResult(el, r) {
+    let text = r.text || "";
+    try { const j = JSON.parse(text); if (j && typeof j.stdout === "string") text = j.stdout + (j.stderr ? "\n" + j.stderr : ""); } catch {}
+    const sec = ((Date.now() - (el._t0 || Date.now())) / 1000).toFixed(1);
+    const lines = text ? text.split("\n").length : 0;
+    el.append(h("details", { class: `result${r.error ? " bad" : ""}` },
+      h("summary", {}, `${r.error ? "실패" : "결과"} ${lines}줄 · ${sec}초`), h("pre", {}, text || "(출력 없음)")));
   }
 
   function patchEl(p) {
@@ -422,6 +532,7 @@ function makeChat(body, _arg, opt = {}) {
     const answer = h("div", { class: "a" });
     if (t.answer) {
       answer.innerHTML = md(t.answer.text || "");
+      addCopy(answer);
       const s = t.answer.info?.duration_ms ? `${(t.answer.info.duration_ms / 1000).toFixed(0)}초` : "";
       const n = t.steps.length;
       answer.append(h("div", { class: "meta" }, [n ? `조회 ${n}번` : "", s].filter(Boolean).join(", ")));
@@ -431,8 +542,7 @@ function makeChat(body, _arg, opt = {}) {
     return h("div", { class: "turn" }, h("div", { class: "q" }, t.question), trail, answer);
   }
 
-  async function restore() {
-    const saved = store.get(restoreKey, null);
+  async function restore(saved = store.get(restoreKey, null)) {
     if (!saved) return;
     try {
       const [entries, props] = await Promise.all([
@@ -442,6 +552,9 @@ function makeChat(body, _arg, opt = {}) {
       const turns = groupTurns(entries);
       if (!turns.length) { store.set(restoreKey, null); return; }  // 자정을 넘기는 등 로그가 없으면 새로 시작
       session = saved;
+      store.set(restoreKey, saved);
+      costSum = turns.reduce((s, t) => s + (t.answer?.info?.total_cost_usd || 0), 0);
+      renderInfo();
       empty.remove();
       let last = null;
       for (const t of turns) { last = buildTurn(t); log.append(last); }
@@ -452,6 +565,20 @@ function makeChat(body, _arg, opt = {}) {
   restore();
 
   return { ask, onopen: (q) => q && ask(q) };
+}
+
+// 답변의 코드블록마다 복사 버튼을 붙인다.
+function addCopy(root) {
+  root.querySelectorAll("pre").forEach((pre) => {
+    if (pre.querySelector(".copy")) return;
+    const code = pre.querySelector("code");
+    const b = h("button", { class: "copy", type: "button", "aria-label": "코드 복사" }, "복사");
+    b.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(code ? code.textContent : pre.textContent); b.textContent = "복사됨"; setTimeout(() => (b.textContent = "복사"), 1200); }
+      catch { toast("복사하지 못했습니다."); }
+    });
+    pre.append(b);
+  });
 }
 
 function diffEl(diff) {

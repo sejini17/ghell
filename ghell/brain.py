@@ -71,8 +71,13 @@ def _admin_read_denies():
     return [f"Read(/{config.expand(d)}/**)" for d in config.load()["policy"]["deny_paths"]]
 
 
-def ask(question, session, voice=False, on_step=None, admin=False, claude_session=None, resume=False):
-    """admin=True면 관리자 모드(코드 읽기 + 수정안 제안). claude_session(uuid)을 주면 대화를 이어 간다."""
+def ask(question, session, voice=False, on_step=None, admin=False, claude_session=None, resume=False,
+        model=None, on_event=None):
+    """admin=True면 관리자 모드(코드 읽기 + 수정안 제안). claude_session(uuid)을 주면 대화를 이어 간다.
+
+    model: 이번 질문에 쓸 모델(없으면 설정값). on_event(kind, data)는 화면용 실시간 알림:
+    "proc"(자식 프로세스, 끝나면 None — 중단용), "text"(답 글자 조각), "step"(도구 호출, id 포함), "result"(도구 결과).
+    """
     b = config.load()["brain"]
     if b["provider"] != "claude-code":
         raise SystemExit(f"두뇌 공급자 '{b['provider']}' 는 아직 구현되지 않았습니다")
@@ -80,7 +85,7 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
     names = TOOL_NAMES + (["ghell_patch"] if admin else [])
     mcp_tools = [f"mcp__agent-sh__{t}" for t in names]
     argv = [b["command"], "-p", question,
-            "--output-format", "stream-json", "--verbose",
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--mcp-config", str(mcp), "--strict-mcp-config", "--setting-sources", ""]
     if admin:
         # 쓰기·실행 도구는 주지 않는다. 읽기만 하고, 고치는 건 ghell_patch 제안 → 사람이 적용.
@@ -99,27 +104,55 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
         argv += ["--resume", claude_session] if resume else ["--session-id", claude_session]
     else:
         argv += ["--no-session-persistence"]
-    model = (b.get("admin_model") if admin else None) or b.get("model")
+    model = model or (b.get("admin_model") if admin else None) or b.get("model")
     if model:
         argv += ["--model", model]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             stdin=subprocess.DEVNULL, cwd=str(cwd))
-    answer, info = "", {}
-    for line in proc.stdout:
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if ev.get("type") == "system" and ev.get("subtype") == "init":
-            info["model"] = ev.get("model")
-        elif ev.get("type") == "assistant":
-            for c in ev.get("message", {}).get("content", []):
-                if c.get("type") == "tool_use" and on_step:
-                    on_step(c["name"].removeprefix("mcp__agent-sh__"), c.get("input", {}))
-        elif ev.get("type") == "result":
-            answer = ev.get("result") or ""
-            info.update({k: ev.get(k) for k in ("subtype", "num_turns", "duration_ms", "total_cost_usd", "is_error")})
-    proc.wait()
+    emit = on_event or (lambda kind, data: None)
+    emit("proc", proc)
+    answer, info, partial = "", {}, ""
+    try:
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            kind = ev.get("type")
+            if kind == "system" and ev.get("subtype") == "init":
+                info["model"] = ev.get("model")
+            elif kind == "stream_event":
+                d = ev.get("event") or {}
+                delta = d.get("delta") or {}
+                if d.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                    partial += delta.get("text", "")
+                    emit("text", {"text": delta.get("text", "")})
+            elif kind == "assistant":
+                for c in ev.get("message", {}).get("content", []):
+                    if c.get("type") == "tool_use":
+                        partial = ""  # 도구를 부르기 전의 중간 말은 답이 아니다
+                        name = c["name"].removeprefix("mcp__agent-sh__")
+                        if on_step:
+                            on_step(name, c.get("input", {}))
+                        emit("step", {"name": name, "input": c.get("input", {}), "id": c.get("id")})
+            elif kind == "user":
+                content = ev.get("message", {}).get("content")
+                for c in content if isinstance(content, list) else []:
+                    if isinstance(c, dict) and c.get("type") == "tool_result":
+                        body = c.get("content")
+                        if isinstance(body, list):
+                            body = "\n".join(x.get("text", "") for x in body if isinstance(x, dict))
+                        emit("result", {"id": c.get("tool_use_id"), "text": str(body or "")[:4000],
+                                        "error": bool(c.get("is_error"))})
+            elif kind == "result":
+                answer = ev.get("result") or ""
+                info.update({k: ev.get(k) for k in ("subtype", "num_turns", "duration_ms", "total_cost_usd", "is_error")})
+    finally:
+        proc.wait()
+        emit("proc", None)
+    if proc.returncode in (-15, -9) and not answer:  # 사용자가 중단(SIGTERM/SIGKILL)
+        info["cancelled"] = True
+        return partial, info
     if proc.returncode and not answer:
         err = proc.stderr.read()[-1500:]
         raise RuntimeError(f"두뇌 실행 실패(exit {proc.returncode}): {err}")
