@@ -30,6 +30,16 @@ def x(*args, check=True):
     return r.stdout.strip()
 
 
+def paste(text, win):
+    """입력기(IME)를 거치지 않고 클립보드에 넣어 Ctrl+V로 붙여넣는다(한글 깨짐 회피)."""
+    if not shutil.which("xclip"):
+        raise SystemExit("xclip 이 없습니다(pacman -S xclip)")
+    subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode("utf-8"),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    time.sleep(0.3)
+    x("key", "--clearmodifiers", "ctrl+v")
+
+
 def main(argv):
     dry = "--dry-run" in argv
     words = [a for a in argv if a != "--dry-run"]
@@ -51,11 +61,11 @@ def main(argv):
     time.sleep(DELAY)
     x("key", "--window", win, "ctrl+f")          # 친구/채팅 검색
     time.sleep(DELAY)
-    x("type", "--delay", "40", CHAT)
+    paste(CHAT, win)
     time.sleep(DELAY * 2)
     x("key", "Return")                            # 첫 결과로 대화방 열기
     time.sleep(DELAY * 2)
-    x("type", "--delay", "40", msg)
+    paste(msg, win)
     time.sleep(DELAY)
     x("key", "Return")                            # 전송
     print("전송 키 입력 완료(실제 도착은 카카오톡 창에서 확인)", flush=True)
