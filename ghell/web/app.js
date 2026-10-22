@@ -867,19 +867,49 @@ function leftPct(w) {  // 초기화 시각이 지났으면 새 창이므로 100%
   if (w.resetsAt && w.resetsAt * 1000 <= Date.now()) return 100;
   return Math.max(0, Math.round((1 - w.utilization) * 100));
 }
+// 평소엔 게이지 아이콘만 보이고(남은 한도가 적으면 색이 변함), 누르면 5시간·주간 한도를 자세히 보여 준다.
+let usageData = null;
+const usagePop = h("div", { id: "usage-pop", hidden: true, role: "dialog", "aria-label": "사용량" });
+document.body.append(usagePop);
+function renderUsagePop() {
+  const u = usageData || {}, L = u.limits || {};
+  const row = (label, w) => {
+    const p = leftPct(w);
+    if (p == null) return null;
+    const pending = w.resetsAt && w.resetsAt * 1000 > Date.now();
+    return h("div", { class: "usage-row" },
+      h("div", { class: "usage-head" }, h("b", {}, `${label} 한도`), h("span", {}, `${p}% 남음`)),
+      h("div", { class: "bar", role: "meter", "aria-valuenow": p, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": `${label} 남은 한도` },
+        h("i", { class: p <= 10 ? "full" : p <= 30 ? "hi" : "", style: `width:${p}%` })),
+      h("div", { class: "usage-note" }, pending ? `${fmtReset(w.resetsAt)} 뒤 초기화` : "방금 초기화됨"));
+  };
+  const rows = [row("5시간", L.five_hour), row("주간", L.seven_day)].filter(Boolean);
+  const ago = L.updated ? Math.max(0, Math.round((Date.now() / 1000 - L.updated) / 60)) : null;
+  usagePop.replaceChildren(
+    h("h3", {}, "사용량"),
+    ...(rows.length ? rows : [h("p", { class: "usage-note" }, "아직 한도 정보를 받지 못했습니다. 궬에게 한 번 질문하면 채워집니다.")]),
+    h("div", { class: "usage-note" }, u.model ? `모델 ${modelLabel(u.model)} · 오늘 ${u.answers}번 답함 · 환산 $${(u.cost_usd || 0).toFixed(3)}` : "오늘 아직 답한 적이 없습니다."),
+    ago != null ? h("div", { class: "usage-note" }, `${ago}분 전 기준`) : null);
+}
+function setUsagePop(open) {
+  usagePop.hidden = !open;
+  $("#tray-model").setAttribute("aria-expanded", String(open));
+  if (open) { renderUsagePop(); refreshUsage(); }
+}
+$("#tray-model").addEventListener("click", () => setUsagePop(usagePop.hidden));
+document.addEventListener("pointerdown", (e) => { if (!usagePop.hidden && !e.target.closest("#usage-pop, #tray-model")) setUsagePop(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !usagePop.hidden) setUsagePop(false); });
 async function refreshUsage() {
   try {
-    const u = await getJSON("/api/usage");
+    usageData = await getJSON("/api/usage");
+    const L = usageData.limits || {};
+    const lefts = ["five_hour", "seven_day"].map((k) => leftPct(L[k])).filter((p) => p != null);
+    const min = lefts.length ? Math.min(...lefts) : 100;
     const el = $("#tray-model");
-    const L = u.limits || {};
-    const parts = [["five_hour", "5시간"], ["seven_day", "주간"]]
-      .map(([k, label]) => [label, leftPct(L[k]), L[k]]).filter(([, p]) => p != null);
-    if (!parts.length && !u.model) { el.replaceChildren(); el.title = "궬이 아직 오늘 답한 적이 없습니다."; return; }
-    const short = parts.length ? parts.map(([label, p]) => `${label} ${p}%`).join(" · ") : `$${u.cost_usd.toFixed(3)}`;
-    el.replaceChildren(h("span", { class: "dot" }), u.model ? `${modelLabel(u.model)} · ${short}` : short);
-    const lines = parts.map(([label, p, w]) => `${label} 한도 ${p}% 남음` + (w.resetsAt && w.resetsAt * 1000 > Date.now() ? `, ${fmtReset(w.resetsAt)} 뒤 초기화` : ""));
-    el.title = [...lines, u.model ? `오늘 ${u.answers}번 답함, 마지막 모델 ${modelLabel(u.model)}, 환산 비용 $${u.cost_usd.toFixed(4)}` : ""].filter(Boolean).join("\n")
-      || "아직 한도 정보를 받지 못했습니다.";
+    el.classList.toggle("low", min <= 10);
+    el.classList.toggle("warn", min > 10 && min <= 30);
+    el.title = lefts.length ? `남은 한도 ${min}% (눌러서 자세히)` : "사용량 보기";
+    if (!usagePop.hidden) renderUsagePop();
   } catch {}
 }
 refreshUsage();
