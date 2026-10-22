@@ -740,7 +740,16 @@ function makeAdmin(body) {
       if (!n) diffBox.hidden = true;
     }
     async function save() {
-      const message = prompt("저장 메모(커밋 메시지)", "관리자 창에서 궬 수정");
+      saveBtn.disabled = true;
+      const label = saveBtn.textContent;
+      saveBtn.textContent = "메시지 만드는 중…";
+      let draft = "관리자 창에서 궬 수정";
+      try {
+        const r = await postJSON("/api/admin/commit_message", {});
+        if (r.ok) draft = (await r.json()).message || draft;
+      } catch {}
+      saveBtn.textContent = label; saveBtn.disabled = false;
+      const message = prompt("저장 메모(커밋 메시지). 자동으로 만들었으니 고쳐도 됩니다", draft);
       if (message == null) return;
       const d = await (await postJSON("/api/admin/commit", { message })).json();
       toast(d.ok ? (d.pushed ? "저장하고 GitHub에도 올렸습니다." : "저장했습니다. GitHub에 올리지는 못했습니다.") : d.output);

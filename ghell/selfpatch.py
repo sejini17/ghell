@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import logbook, proposals
+from . import config, logbook, proposals
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -131,6 +131,38 @@ def status():
     _, stat = _git("diff", "--stat")
     _, diff = _git("diff")
     return {"files": [l for l in st.splitlines() if l.strip()], "stat": stat, "diff": diff[-60000:]}
+
+
+def suggest_message():
+    """저장 전 커밋 메시지 초안. claude로 변경을 요약하고, 안 되면 오늘 적용한 수정안의 이유로 만든다."""
+    st = status()
+    if not st["files"]:
+        return {"message": "", "source": "none"}
+    cfg = config.load()["brain"]
+    prompt = ("다음은 '궬' 저장소의 저장 안 한 변경입니다. 커밋 메시지를 한국어 한 줄(72자 이내, 마침표 없이)로만 쓰세요. "
+              "무엇을 왜 바꿨는지 핵심만. 따옴표·설명·마크다운 없이 메시지 한 줄만 출력하세요.\n\n"
+              f"[변경 파일]\n{chr(10).join(st['files'])}\n\n[diff]\n{st['diff'][:12000]}")
+    argv = [cfg["command"], "-p", prompt, "--no-session-persistence", "--tools", "", "--setting-sources", "",
+            "--max-turns", "1", "--system-prompt", "당신은 커밋 메시지 한 줄만 출력하는 도우미입니다."]
+    model = cfg.get("admin_model") or cfg.get("model")
+    if model:
+        argv += ["--model", model]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=90, cwd=REPO, stdin=subprocess.DEVNULL)
+        line = next((l.strip().strip("\"'`") for l in r.stdout.splitlines() if l.strip()), "")
+        if r.returncode == 0 and line:
+            return {"message": line[:100], "source": "ai"}
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    whys = []
+    for rec in logbook.read():
+        p = rec.get("proposal")
+        if rec.get("action") == "approve" and isinstance(p, dict) and p.get("why") and p["why"] not in whys:
+            whys.append(p["why"])
+    if whys:
+        return {"message": "; ".join(whys[-3:])[:100], "source": "log"}
+    names = [l.split()[-1] for l in st["files"]]
+    return {"message": f"수정: {', '.join(names[:3])}" + (f" 외 {len(names) - 3}개" if len(names) > 3 else ""), "source": "files"}
 
 
 def commit(message, push=True):

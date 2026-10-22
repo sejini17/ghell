@@ -247,6 +247,8 @@ class Handler(BaseHTTPRequestHandler):
             d = self._json() if u.path != "/api/admin/ask" else None
             if u.path == "/api/admin/ask":
                 return self._ask(self._json(), admin=True)
+            if u.path == "/api/admin/commit_message":
+                return self._send(200, selfpatch.suggest_message())
             if u.path == "/api/admin/apply_all":
                 return self._send(200, selfpatch.apply_all(d.get("session", ""), via=self._via()))
             if u.path == "/api/admin/commit":
