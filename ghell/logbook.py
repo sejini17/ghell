@@ -28,8 +28,7 @@ def write(actor, action, why="", session=None, **fields):
     return rec
 
 
-def read(day=None, session=None):
-    p = _path(day)
+def _read_file(p, session=None):
     if not p.exists():
         return []
     out = []
@@ -42,6 +41,20 @@ def read(day=None, session=None):
             continue
         out.append(r)
     return out
+
+
+def read(day=None, session=None):
+    if day:
+        return _read_file(_path(day), session)
+    if session:
+        # 날짜를 안 정했는데 세션은 정했다 = 그 대화를 이어 보려는 것이다. 자정을 넘겨 파일이
+        # 바뀌었어도(하루 한 파일) 같은 세션 id가 적힌 모든 날짜를 이어 붙여서 끊기지 않게 한다.
+        d = config.data_dir() / "logs"
+        out = []
+        for p in sorted(d.glob("*.jsonl")) if d.exists() else []:
+            out.extend(_read_file(p, session))
+        return out
+    return _read_file(_path(None))
 
 
 def usage_today():
