@@ -7,7 +7,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from . import brain, catalog, config, logbook, mcp_server, sysexec
+from . import brain, catalog, config, logbook, mcp_server, proposals, sysexec
 
 DIM, BOLD, YEL, RED, RST = "\033[2m", "\033[1m", "\033[33m", "\033[31m", "\033[0m"
 if not sys.stdout.isatty():
@@ -30,10 +30,7 @@ def _step(name, inp):
 
 
 def _review_proposals(session):
-    f = config.data_dir() / "proposals" / f"{session}.jsonl"
-    if not f.exists():
-        return
-    props = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    props = proposals.load(session)
     if not props:
         return
     print(f"\n{BOLD}승인이 필요한 변경 {len(props)}건{RST}")
@@ -47,6 +44,7 @@ def _review_proposals(session):
         if not sys.stdin.isatty():
             print("    (터미널이 아니라 승인을 받을 수 없어 건너뜀)")
             logbook.write("ghell", "skip", "비대화형", session=session, proposal=p)
+            proposals.remove(session, p["id"])
             continue
         if risk == "destructive":
             ans = input("    되돌리기 어려운 명령입니다. 실행하려면 yes 를 입력하세요: ").strip()
@@ -55,7 +53,7 @@ def _review_proposals(session):
             ans = input("    실행할까요? [y/N] ").strip().lower()
             ok = ans in ("y", "yes", "ㅇ", "네", "예")
         if not ok:
-            logbook.write("user", "reject", "", session=session, proposal=p)
+            proposals.reject(session, p["id"])
             print("    거절함")
             continue
         logbook.write("user", "approve", "", session=session, proposal=p)
@@ -63,8 +61,8 @@ def _review_proposals(session):
             code = sysexec.run_approved(p["command"])
         logbook.write("ghell", "execute", p["why"], session=session, command=p["command"],
                       exit_code=code, ms=t.ms)
+        proposals.remove(session, p["id"])
         print(f"    {'완료' if code == 0 else f'실패(exit {code})'}")
-    f.unlink()
 
 
 def run_ask(question, voice_out=False, quiet=False, session=None):
@@ -235,10 +233,17 @@ def ghell_main(argv=None):
     p = sub.add_parser("voice-test", help="음성 합성→인식 왕복 확인")
     p.add_argument("--play", action="store_true", help="스피커로도 재생")
     sub.add_parser("doctor", help="구성 점검")
+    p = sub.add_parser("gui", help="크롬OS 같은 웹 화면 열기")
+    p.add_argument("--kiosk", action="store_true", help="전체 화면(키오스크)으로")
+    p.add_argument("--no-browser", action="store_true", help="서버만 띄우기")
+    p.add_argument("--port", type=int)
     sub.add_parser("mcp", help="agent-sh MCP 서버 실행(stdio)")
     a = ap.parse_args(argv)
     if a.cmd == "ask":
         return ask_main(a.rest)
+    if a.cmd == "gui":
+        from . import web
+        return web.serve(a.port, not a.no_browser, a.kiosk)
     if a.cmd == "mcp":
         return mcp_server.main()
     return {"listen": cmd_listen, "catalog": cmd_catalog, "log": cmd_log,

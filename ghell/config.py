@@ -52,6 +52,11 @@ DEFAULTS = {
         # 실행 로그에 출력 앞부분을 몇 글자 남길지(0이면 안 남김).
         "log_output_chars": 400,
     },
+    "gui": {
+        "port": 8765,
+        # 앞에서부터 찾은 첫 크로미움 계열 브라우저로 앱 창을 연다.
+        "browsers": ["chromium", "google-chrome-stable", "google-chrome", "brave"],
+    },
     "voice": {
         # 음성 인식(stt)·합성(tts) 공급자: local | google-free | openai | none
         # local = 이 기기에서 오픈소스 모델로 처리(sherpa-onnx, scripts/install-voice.sh로 설치)

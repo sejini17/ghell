@@ -315,12 +315,12 @@ def search(query, kind=None, limit=10):
            "from tools_fts f join tools t on t.name = f.name where tools_fts match ? " +
            ("and t.kind = ? " if kind else "") + "order by score limit ?")
     try:
-        rows = db.execute(sql, [fq] + ([kind] if kind else []) + [limit * 5]).fetchall()
+        rows = db.execute(sql, [fq] + ([kind] if kind else []) + [max(limit * 5, 150)]).fetchall()
     except sqlite3.OperationalError:
         return []
     # 사용법이 수집된(자주 쓰는) 도구와 바로 조회 가능한 도구를 앞으로
     rows = sorted((dict(r) for r in rows),
-                  key=lambda r: r["score"] - 3 * r["has_usage"] - 3 * (r["name"] in policy.READ_RULES))
+                  key=lambda r: r["score"] - 6 * r["has_usage"] - 3 * (r["name"] in policy.READ_RULES))
     for r in rows:
         r.pop("score")
     return rows[:limit]

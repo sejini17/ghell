@@ -13,7 +13,7 @@ import os
 import sys
 import uuid
 
-from . import catalog, config, logbook, policy, sysexec
+from . import catalog, config, logbook, policy, proposals, sysexec
 
 WHY = {"type": "string", "description": "이 호출을 하는 이유(실행 로그에 남음). 한국어 한 문장."}
 ARGV = {"type": "array", "items": {"type": "string"}, "minItems": 1}
@@ -58,12 +58,6 @@ TOOLS = [
 ]
 
 
-def _proposals_file(session):
-    d = config.data_dir() / "proposals"
-    d.mkdir(exist_ok=True)
-    return d / f"{session or 'default'}.jsonl"
-
-
 def _log_out(text):
     n = config.load()["policy"]["log_output_chars"]
     return text[:n] if n else ""
@@ -93,8 +87,7 @@ def call(name, args):
                     risk = "read"
                 prop = {"id": uuid.uuid4().hex[:8], "command": argv, "why": why,
                         "undo": args.get("undo", ""), "risk": risk}
-                with open(_proposals_file(session), "a", encoding="utf-8") as f:
-                    f.write(json.dumps(prop, ensure_ascii=False) + "\n")
+                proposals.add(session, prop)
                 status, payload = "proposed", {
                     "proposal_id": prop["id"], "risk": risk,
                     "note": "실행되지 않았습니다. 대화가 끝나면 사용자에게 승인을 묻습니다. 답변에서 이 제안을 짧게 설명하세요."}

@@ -1,0 +1,268 @@
+"""5층 GUI: 크롬OS처럼 크로미움 창 하나를 바탕화면으로 쓰는 로컬 웹 서버(표준 라이브러리만).
+
+- 127.0.0.1에만 열린다. 실행할 때마다 임의 토큰을 만들고, 모든 /api 요청은 X-Ghell-Token 헤더가
+  맞아야 한다(다른 웹사이트가 브라우저를 통해 이 서버를 부르는 것을 막음).
+- 질문은 SSE로 단계(도구 호출)와 답을 흘려보낸다.
+- 시스템 상태 창은 모델을 거치지 않고 조회 명령을 직접 돌린다(토큰을 쓰지 않음).
+"""
+
+import json
+import secrets
+import shutil
+import subprocess
+import threading
+import uuid
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import brain, catalog, config, logbook, policy, proposals, sysexec
+
+STATIC = Path(__file__).resolve().parent / "web"
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+
+STATUS_CMDS = {
+    "disk": [["df", "-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "--output=source,target,size,used,avail,pcent"]],
+    "memory": [["free", "-h"]],
+    "uptime": [["uptime", "-p"]],
+    "failed": [["systemctl", "list-units", "--failed", "--no-legend", "--plain"]],
+    "load": [["uptime"]],
+}
+
+
+def _new_session():
+    return datetime.now().strftime("%H%M%S-") + uuid.uuid4().hex[:4]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ghell/0.1"
+    token = ""
+
+    def log_message(self, *a):
+        pass
+
+    # ---------- 공통 ----------
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        if not isinstance(body, (bytes, bytearray)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _json(self):
+        try:
+            return json.loads(self._body() or b"{}")
+        except ValueError:
+            return {}
+
+    def _authed(self):
+        return secrets.compare_digest(self.headers.get("X-Ghell-Token", ""), self.token)
+
+    # ---------- 라우팅 ----------
+    def do_GET(self):
+        u = urlparse(self.path)
+        if not u.path.startswith("/api/"):
+            return self._static(u.path)
+        if not self._authed():
+            return self._send(403, {"error": "토큰이 맞지 않습니다. ghell gui 로 다시 여세요"})
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/api/status":
+            return self._send(200, self._status())
+        if u.path == "/api/log":
+            return self._send(200, logbook.read(q.get("day"), q.get("session"))[-int(q.get("n", 80)):])
+        if u.path == "/api/catalog/search":
+            return self._send(200, catalog.search(q.get("q", ""), q.get("kind") or None, int(q.get("n", 20))))
+        if u.path == "/api/catalog/show":
+            return self._send(200, catalog.describe(q.get("name", "")) or {"error": "없음"})
+        if u.path == "/api/catalog/stats":
+            s = catalog.stats()
+            s.pop("focus_names", None)
+            return self._send(200, s)
+        if u.path == "/api/proposals":
+            return self._send(200, proposals.load(q.get("session", "")))
+        if u.path == "/api/config":
+            v = config.load()["voice"]
+            return self._send(200, {"user": config.load()["user"]["name"], "stt": v["stt"], "tts": v["tts"]})
+        return self._send(404, {"error": "없는 경로"})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if not self._authed():
+            return self._send(403, {"error": "토큰이 맞지 않습니다"})
+        if u.path == "/api/ask":
+            return self._ask(self._json())
+        if u.path.startswith("/api/proposals/"):
+            parts = u.path.split("/")  # /api/proposals/<id>/<approve|reject>
+            if len(parts) == 5:
+                d = self._json()
+                if parts[4] == "approve":
+                    r = proposals.approve_captured(d.get("session", ""), parts[3])
+                elif parts[4] == "reject":
+                    r = proposals.reject(d.get("session", ""), parts[3])
+                else:
+                    r = None
+                return self._send(200 if r else 404, r or {"error": "제안을 찾을 수 없습니다"})
+        if u.path == "/api/stt":
+            return self._stt()
+        if u.path == "/api/tts":
+            return self._tts(self._json())
+        return self._send(404, {"error": "없는 경로"})
+
+    # ---------- 정적 파일 ----------
+    def _static(self, path):
+        name = "index.html" if path in ("/", "") else path.lstrip("/")
+        f = (STATIC / name).resolve()
+        if STATIC not in f.parents or not f.is_file():
+            return self._send(404, b"not found", "text/plain")
+        self._send(200, f.read_bytes(), TYPES.get(f.suffix, "application/octet-stream"))
+
+    # ---------- 기능 ----------
+    def _status(self):
+        out = {}
+        for k, pl in STATUS_CMDS.items():
+            try:
+                out[k] = sysexec.run_read(pl)["stdout"].strip()
+            except policy.Denied as e:
+                out[k] = f"(볼 수 없음: {e})"
+        logbook.write("ghell", "status", "시스템 창 새로고침", session="gui")
+        return out
+
+    def _ask(self, d):
+        question = (d.get("question") or "").strip()
+        if not question:
+            return self._send(400, {"error": "질문이 비어 있습니다"})
+        session = d.get("session") or _new_session()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        lock = threading.Lock()
+
+        def emit(event, data):
+            with lock:
+                try:
+                    self.wfile.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        emit("session", {"session": session})
+        logbook.write("user", "ask", "", session=session, question=question, via="web")
+        try:
+            answer, info = brain.ask(question, session, voice=bool(d.get("voice")),
+                                     on_step=lambda n, i: emit("step", {"name": n, "input": i}))
+            logbook.write("agent", "answer", "", session=session, answer=answer, **info)
+            emit("answer", {"text": answer, "info": info})
+            emit("proposals", proposals.load(session))
+        except Exception as e:
+            logbook.write("ghell", "error", "", session=session, error=str(e))
+            emit("error", {"error": str(e)})
+        emit("done", {})
+
+    def _stt(self):
+        from . import voice
+        raw = self._body()
+        src = voice._tmp(".webm")
+        src.write_bytes(raw)
+        wav = voice._tmp(".wav")
+        try:
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), "-ar", "16000", "-ac", "1",
+                            "-sample_fmt", "s16", str(wav)], check=True)
+            text = voice.transcribe(wav)
+            logbook.write("ghell", "stt", "", session="gui", chars=len(text))
+            self._send(200, {"text": text})
+        except Exception as e:
+            self._send(500, {"error": f"음성 인식 실패: {e}"})
+        finally:
+            src.unlink(missing_ok=True)
+            wav.unlink(missing_ok=True)
+
+    def _tts(self, d):
+        from . import voice
+        try:
+            files = voice.synthesize(d.get("text", ""))
+        except Exception as e:
+            return self._send(500, {"error": f"음성 합성 실패: {e}"})
+        if not files:
+            return self._send(204, b"", "text/plain")
+        f = files[0]
+        data = f.read_bytes()
+        for x in files:
+            x.unlink(missing_ok=True)
+        self._send(200, data, "audio/wav" if f.suffix == ".wav" else "audio/mpeg")
+
+
+def _state_file():
+    return config.data_dir() / "run" / "gui.json"
+
+
+def _alive(state):
+    import urllib.request
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{state['port']}/api/config",
+                                     headers={"X-Ghell-Token": state["token"]})
+        urllib.request.urlopen(req, timeout=1)
+        return True
+    except Exception:
+        return False
+
+
+def find_browser():
+    for b in config.load()["gui"]["browsers"]:
+        p = shutil.which(str(config.expand(b)))
+        if p:
+            return p
+    return None
+
+
+def open_browser(url, kiosk=False):
+    b = find_browser()
+    if not b:
+        print(f"크로미움 계열 브라우저를 찾지 못했습니다. 직접 여세요: {url}")
+        return
+    profile = config.data_dir() / "browser"
+    # 궬 전용 프로필이라 마이크 허용 창을 띄우지 않고 바로 허용한다.
+    argv = [b, f"--user-data-dir={profile}", "--use-fake-ui-for-media-stream", "--no-first-run",
+            "--no-default-browser-check", "--kiosk" if kiosk else "--start-maximized", f"--app={url}"]
+    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def serve(port=None, open_window=True, kiosk=False):
+    g = config.load()["gui"]
+    state_file = _state_file()
+    state_file.parent.mkdir(exist_ok=True)
+    if state_file.exists():
+        st = json.loads(state_file.read_text())
+        if _alive(st):
+            url = f"http://127.0.0.1:{st['port']}/#t={st['token']}"
+            print(f"이미 실행 중입니다: {url}")
+            if open_window:
+                open_browser(url, kiosk)
+            return 0
+    token = secrets.token_urlsafe(24)
+    Handler.token = token
+    httpd = ThreadingHTTPServer(("127.0.0.1", port or g["port"]), Handler)
+    port = httpd.server_address[1]
+    state_file.write_text(json.dumps({"port": port, "token": token}))
+    state_file.chmod(0o600)
+    url = f"http://127.0.0.1:{port}/#t={token}"
+    print(f"궬 화면: {url}")
+    logbook.write("ghell", "gui_start", "", session="gui", port=port)
+    if open_window:
+        open_browser(url, kiosk)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        state_file.unlink(missing_ok=True)
+    return 0

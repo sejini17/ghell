@@ -15,6 +15,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -75,9 +76,15 @@ def _to_flac16k(path):
 # ---------- 로컬 엔진(venv 하위 프로세스, 모델은 프로세스당 한 번만 적재) ----------
 
 _local = None
+_local_lock = threading.Lock()
 
 
 def _local_call(req):
+    with _local_lock:  # 웹 서버처럼 여러 스레드가 부를 때 요청/응답 줄이 섞이지 않게
+        return _local_call_unlocked(req)
+
+
+def _local_call_unlocked(req):
     global _local
     v = _vcfg()
     if _local is None or _local.poll() is not None:

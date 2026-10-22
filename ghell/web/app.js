@@ -1,0 +1,465 @@
+// 궬 데스크톱: 창 관리자 + 앱 4개(궬, 시스템, 실행 기록, 도구). 빌드 단계 없는 바닐라 JS.
+"use strict";
+
+const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || sessionStorage.getItem("ghell-token") || "";
+if (TOKEN) { sessionStorage.setItem("ghell-token", TOKEN); history.replaceState(null, "", location.pathname); }
+
+const $ = (s, el = document) => el.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null) el.append(k.nodeType ? k : document.createTextNode(k));
+  return el;
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "X-Ghell-Token": TOKEN, ...(opts.headers || {}) } });
+  if (r.status === 403) throw new Error("화면 토큰이 맞지 않습니다. 터미널에서 ghell gui 로 다시 여세요.");
+  return r;
+}
+const getJSON = async (p) => (await api(p)).json();
+const postJSON = (p, body) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+const RISK_KO = { read: "조회", change: "변경", privileged: "관리자 권한", destructive: "되돌리기 어려움", network: "네트워크", unknown: "미분류" };
+
+// ---------- 아주 작은 마크다운 렌더러(답변용) ----------
+function md(src) {
+  const lines = esc(src).split("\n");
+  const out = [];
+  let i = 0;
+  const inline = (s) => s
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const buf = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) buf.push(lines[i]);
+      i++;
+      out.push(`<pre><code>${buf.join("\n")}</code></pre>`);
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || "")) {
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+      let t = "<table><thead><tr>" + cells(l).map((c) => `<th>${c}</th>`).join("") + "</tr></thead><tbody>";
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++) t += "<tr>" + cells(lines[i]).map((c) => `<td>${c}</td>`).join("") + "</tr>";
+      out.push(t + "</tbody></table>");
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l);
+      const items = [];
+      for (; i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]); i++) items.push(`<li>${inline(lines[i].replace(/^\s*([-*]|\d+\.)\s+/, ""))}</li>`);
+      out.push(`<${ordered ? "ol" : "ul"}>${items.join("")}</${ordered ? "ol" : "ul"}>`);
+      continue;
+    }
+    if (/^#{1,6}\s/.test(l)) { out.push(`<p><strong>${inline(l.replace(/^#+\s/, ""))}</strong></p>`); i++; continue; }
+    if (!l.trim()) { i++; continue; }
+    const para = [];
+    for (; i < lines.length && lines[i].trim() && !/^(```|\s*[-*]\s|\s*\d+\.\s|#{1,6}\s|\s*\|)/.test(lines[i]); i++) para.push(inline(lines[i]));
+    if (!para.length) { para.push(inline(lines[i])); i++; }
+    out.push(`<p>${para.join("<br>")}</p>`);
+  }
+  return out.join("");
+}
+
+// ---------- 창 관리자 ----------
+const APPS = {
+  chat: { title: "궬", icon: "i-shell", w: 640, h: 560, make: makeChat },
+  system: { title: "시스템", icon: "i-gauge", w: 520, h: 520, make: makeSystem },
+  log: { title: "실행 기록", icon: "i-scroll", w: 760, h: 480, make: makeLog },
+  tools: { title: "도구", icon: "i-tools", w: 680, h: 520, make: makeTools },
+};
+const wins = {};
+let z = 10;
+
+function renderShelf() {
+  const bar = $("#shelf-apps");
+  bar.replaceChildren(...Object.entries(APPS).map(([id, app]) => {
+    const w = wins[id];
+    return h("button", {
+      class: `shelf-app${w ? " open" : ""}${w && w.el.classList.contains("focused") && !w.el.hidden ? " active" : ""}`,
+      "aria-label": app.title, title: app.title,
+      onclick: () => (w && !w.el.hidden && w.el.classList.contains("focused") ? minimize(id) : openApp(id)),
+    }, svgUse(app.icon));
+  }));
+}
+function svgUse(id) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  u.setAttribute("href", "#" + id);
+  s.append(u);
+  return s;
+}
+function focus(id) {
+  for (const w of Object.values(wins)) w.el.classList.remove("focused");
+  const w = wins[id];
+  w.el.hidden = false;
+  w.el.classList.add("focused");
+  w.el.style.zIndex = ++z;
+  renderShelf();
+}
+function minimize(id) { wins[id].el.hidden = true; wins[id].el.classList.remove("focused"); renderShelf(); }
+function closeWin(id) { wins[id].onclose?.(); wins[id].el.remove(); delete wins[id]; renderShelf(); }
+
+function openApp(id, arg) {
+  closeLauncher();
+  if (wins[id]) { focus(id); wins[id].onopen?.(arg); return wins[id]; }
+  const app = APPS[id];
+  const el = $("#t-window").content.firstElementChild.cloneNode(true);
+  $(".win-title", el).textContent = app.title;
+  $(".win-icon use", el).setAttribute("href", "#" + app.icon);
+  el.setAttribute("aria-label", app.title);
+  const n = Object.keys(wins).length;
+  const W = Math.min(app.w, innerWidth - 24), H = Math.min(app.h, innerHeight - 90);
+  el.style.width = W + "px";
+  el.style.height = H + "px";
+  el.style.left = Math.max(12, (innerWidth - W) / 2 - 120 + n * 36) + "px";
+  el.style.top = Math.max(12, (innerHeight - 56 - H) / 2 - 40 + n * 30) + "px";
+  $("#windows").append(el);
+  const w = { el, body: $(".win-body", el) };
+  wins[id] = w;
+  Object.assign(w, app.make(w.body, arg) || {});
+  el.addEventListener("pointerdown", () => focus(id));
+  $(".win-ctl", el).addEventListener("click", (e) => {
+    const act = e.target.closest("button")?.dataset.act;
+    if (act === "min") minimize(id);
+    if (act === "max") el.classList.toggle("max");
+    if (act === "close") closeWin(id);
+  });
+  drag(el, $(".win-bar", el));
+  focus(id);
+  return w;
+}
+function drag(el, handle) {
+  handle.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) el.classList.toggle("max"); });
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button") || el.classList.contains("max")) return;
+    const sx = e.clientX - el.offsetLeft, sy = e.clientY - el.offsetTop;
+    handle.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      el.style.left = Math.min(innerWidth - 80, Math.max(-el.offsetWidth + 80, ev.clientX - sx)) + "px";
+      el.style.top = Math.min(innerHeight - 100, Math.max(0, ev.clientY - sy)) + "px";
+    };
+    const up = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+}
+
+// ---------- 음성 ----------
+let voiceOut = store.get("ghell-voice-out", false);
+function renderVoiceToggle() { $("#tray-voice").setAttribute("aria-pressed", String(voiceOut)); $("#tray-voice").title = voiceOut ? "답을 소리로 읽는 중" : "답을 소리로 듣기"; }
+$("#tray-voice").addEventListener("click", () => { voiceOut = !voiceOut; store.set("ghell-voice-out", voiceOut); renderVoiceToggle(); });
+
+let audio = null;
+async function speak(text) {
+  try {
+    audio?.pause();
+    const r = await postJSON("/api/tts", { text });
+    if (r.status !== 200) return;
+    audio = new Audio(URL.createObjectURL(await r.blob()));
+    audio.play();
+  } catch (e) { console.warn(e); }
+}
+
+const rec = { mr: null, btn: null, chunks: [] };
+async function toggleMic(btn) {
+  if (rec.mr) { rec.mr.stop(); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { toast("마이크를 쓸 수 없습니다. 브라우저 마이크 권한을 확인하세요."); return; }
+  audio?.pause();
+  rec.chunks = [];
+  rec.btn = btn;
+  rec.mr = new MediaRecorder(stream);
+  rec.mr.ondataavailable = (e) => e.data.size && rec.chunks.push(e.data);
+  rec.mr.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    document.querySelectorAll(".mic").forEach((b) => { b.classList.remove("listening"); b.classList.add("busy"); });
+    const blob = new Blob(rec.chunks, { type: rec.mr.mimeType });
+    rec.mr = null;
+    try {
+      const r = await api("/api/stt", { method: "POST", body: blob });
+      const d = await r.json();
+      if (d.error) throw new Error(d.error);
+      if (!d.text) toast("말소리를 알아듣지 못했습니다. 조금 더 크게 다시 말해 보세요.");
+      else openApp("chat").ask(d.text, { voice: true, via: "말" });
+    } catch (e) { toast(e.message); }
+    document.querySelectorAll(".mic").forEach((b) => b.classList.remove("busy"));
+  };
+  rec.mr.start();
+  document.querySelectorAll(".mic").forEach((b) => b.classList.add("listening"));
+  btn.setAttribute("aria-label", "말하기 끝내기");
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-mic]"); if (b) toggleMic(b); });
+
+function toast(msg) {
+  const t = h("div", { class: "toast", role: "status" }, msg);
+  Object.assign(t.style, { position: "fixed", left: "50%", bottom: "72px", transform: "translateX(-50%)", background: "#123341", color: "#E9E1EF", padding: "9px 16px", borderRadius: "18px", zIndex: 9999, fontSize: "14px", boxShadow: "0 8px 24px rgba(0,0,0,.3)" });
+  document.body.append(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+// ---------- 앱: 궬(대화) ----------
+function makeChat(body) {
+  let session = null;
+  let busy = false;
+  const log = h("div", { class: "chat-log", "aria-live": "polite" });
+  const suggestions = ["디스크 왜 찼어?", "부팅이 왜 느려?", "실패한 서비스 있어?", "메모리 제일 많이 쓰는 프로그램은?"];
+  const empty = h("div", { class: "chat-empty" },
+    h("p", {}, "이 기기에 대해 물어보세요. 궬이 직접 조회해서 답합니다."),
+    h("p", {}, "설치나 설정 변경이 필요하면 먼저 제안하고, 승인하실 때만 실행합니다."),
+    h("div", { class: "suggest" }, suggestions.map((s) => h("button", { class: "chip", onclick: () => ask(s) }, s))));
+  log.append(empty);
+  const ta = h("textarea", { rows: 1, placeholder: "궬에게 묻기", "aria-label": "질문" });
+  const send = h("button", { class: "btn", type: "submit" }, "묻기");
+  const mic = h("button", { class: "mic", type: "button", "data-mic": "chat", "aria-label": "말로 묻기" }, svgUse("i-mic"));
+  const form = h("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); ask(ta.value); } }, ta, mic, send);
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
+  body.append(h("div", { class: "chat" }, log, form));
+  setTimeout(() => ta.focus(), 30);
+
+  async function ask(question, opts = {}) {
+    question = (question || "").trim();
+    if (!question || busy) return;
+    busy = true; send.disabled = true; ta.value = ""; ta.style.height = "auto";
+    empty.remove();
+    const trail = h("div", { class: "trail" });
+    const thinking = h("div", { class: "thinking" }, "확인하는 중");
+    const answer = h("div", { class: "a" });
+    const turn = h("div", { class: "turn" },
+      h("div", { class: "q" }, opts.via ? h("span", { class: "via" }, opts.via) : null, question), trail, thinking, answer);
+    log.append(turn);
+    log.scrollTop = log.scrollHeight;
+    const wantVoice = !!opts.voice || voiceOut;
+    try {
+      const r = await postJSON("/api/ask", { question, session, voice: wantVoice });
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let k;
+        while ((k = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, k); buf = buf.slice(k + 2);
+          const ev = /^event: (.*)$/m.exec(chunk)?.[1];
+          const data = JSON.parse(/^data: (.*)$/m.exec(chunk)?.[1] || "{}");
+          if (ev === "session") session = data.session;
+          if (ev === "step") trail.append(stepEl(data));
+          if (ev === "answer") {
+            answer.innerHTML = md(data.text);
+            const s = data.info?.duration_ms ? `${(data.info.duration_ms / 1000).toFixed(0)}초` : "";
+            const n = trail.children.length;
+            answer.append(h("div", { class: "meta" }, [n ? `조회 ${n}번` : "", s].filter(Boolean).join(", ")));
+            if (wantVoice) speak(data.text);
+          }
+          if (ev === "proposals") data.forEach((p) => turn.append(propEl(p)));
+          if (ev === "error") answer.append(h("p", { class: "err" }, data.error));
+          log.scrollTop = log.scrollHeight;
+        }
+      }
+    } catch (e) {
+      answer.append(h("p", { class: "err" }, e.message));
+    }
+    thinking.remove();
+    busy = false; send.disabled = false;
+    ta.focus();
+  }
+
+  function stepEl({ name, input }) {
+    let what = "";
+    if (name === "sys_read") what = (input.pipeline || [input.command || []]).map((s) => s.join(" ")).join(" | ");
+    else if (name === "sys_propose") what = (input.command || []).join(" ");
+    else what = input.query || input.name || "";
+    const label = { sys_read: "조회", sys_propose: "제안", catalog_search: "도구 찾기", catalog_describe: "도구 보기" }[name] || name;
+    return h("div", { class: "step" }, h("span", { class: "tool" }, label), h("code", {}, what), input.why ? h("span", { class: "why" }, input.why) : null);
+  }
+
+  function propEl(p) {
+    const hard = p.risk === "destructive";
+    const box = h("div", { class: `prop ${p.risk}` },
+      h("div", { class: "risk" }, `승인이 필요한 ${RISK_KO[p.risk] || p.risk} 명령`),
+      h("pre", {}, p.command.join(" ")),
+      h("div", { class: "why" }, "이유: " + p.why),
+      p.undo ? h("div", { class: "undo" }, "되돌리기: " + p.undo) : null);
+    const confirm = hard ? h("input", { placeholder: "yes 입력", "aria-label": "확인 문구" }) : null;
+    const ok = h("button", { class: `btn${hard ? " danger" : ""}`, disabled: hard, onclick: () => decide("approve") }, "실행");
+    const no = h("button", { class: "btn ghost", onclick: () => decide("reject") }, "거절");
+    confirm?.addEventListener("input", () => { ok.disabled = confirm.value.trim() !== "yes"; });
+    const acts = h("div", { class: "acts" }, confirm, ok, no);
+    if (p.risk === "privileged") acts.append(h("span", { class: "why" }, "관리자 암호가 필요하면 화면에서는 실패합니다. 그때는 터미널의 ask로 실행하세요."));
+    box.append(acts);
+    async function decide(act) {
+      ok.disabled = no.disabled = true;
+      const r = await postJSON(`/api/proposals/${p.id}/${act}`, { session });
+      const d = await r.json();
+      acts.replaceChildren(h("span", { class: "why" }, act === "reject" ? "거절했습니다." :
+        d.exit_code === 0 ? "실행했습니다." : `실패했습니다(종료 코드 ${d.exit_code}).`));
+      if (d.output) box.append(h("pre", { class: "result" }, d.output));
+    }
+    return box;
+  }
+
+  return { ask, onopen: (q) => q && ask(q) };
+}
+
+// ---------- 앱: 시스템(모델 없이 바로 조회) ----------
+function makeSystem(body) {
+  const pane = h("div", { class: "pane" }, "불러오는 중…");
+  body.append(pane);
+  async function load() {
+    try {
+      const s = await getJSON("/api/status");
+      // btrfs 서브볼륨은 같은 장치가 여러 번 나오므로 장치마다 첫 마운트만 보여 준다
+      const seen = new Set();
+      const disks = s.disk.split("\n").slice(1).map((l) => l.trim().split(/\s+/))
+        .filter((c) => c.length >= 6 && !seen.has(c[0]) && seen.add(c[0])).map((c) => c.slice(1));
+      pane.replaceChildren(
+        h("h3", {}, "가동 시간"), h("div", {}, s.uptime.replace(/^up /, "") ),
+        h("h3", {}, "디스크"),
+        ...disks.map(([mount, size, used, avail, pct]) => {
+          const n = parseInt(pct, 10) || 0;
+          return h("div", { class: "bar-row", title: `${used} / ${size}, 남은 공간 ${avail}` },
+            h("span", { class: "mount" }, mount),
+            h("div", { class: "bar", role: "meter", "aria-valuenow": n, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": mount },
+              h("i", { class: n >= 90 ? "full" : n >= 80 ? "hi" : "", style: `width:${n}%` })),
+            h("span", {}, `${n}%`));
+        }),
+        h("h3", {}, "메모리"), h("pre", {}, s.memory),
+        h("h3", {}, "실패한 서비스"), h("div", {}, s.failed ? h("pre", {}, s.failed) : "없음"),
+        h("p", { class: "note" }, "이 창은 모델을 부르지 않고 조회 명령만 직접 실행합니다."),
+        h("button", { class: "btn ghost", onclick: load }, "새로고침"));
+    } catch (e) { pane.replaceChildren(h("p", { class: "err" }, e.message)); }
+  }
+  load();
+  return { onopen: load };
+}
+
+// ---------- 앱: 실행 기록 ----------
+function makeLog(body) {
+  const rows = h("div", { class: "rows" });
+  const bar = h("div", { class: "toolbar" }, h("span", {}, "오늘 궬이 한 일"), h("span", { style: "flex:1" }),
+    h("button", { class: "btn ghost", onclick: load }, "새로고침"));
+  body.append(bar, rows);
+  const WHO = { user: "나", agent: "궬", ghell: "시스템" };
+  async function load() {
+    const list = (await getJSON("/api/log?n=200")).reverse();
+    if (!list.length) { rows.replaceChildren(h("p", { class: "pane" }, "아직 기록이 없습니다. 궬에게 질문하면 여기에 남습니다.")); return; }
+    rows.replaceChildren(...list.map((r) => {
+      let what = r.question || r.answer || "";
+      const a = r.args || {};
+      if (r.action === "sys_read") what = (a.pipeline || [a.command || []]).map((s) => s.join(" ")).join(" | ");
+      else if (r.action === "sys_propose") what = (a.command || []).join(" ");
+      else if (r.action.startsWith("catalog")) what = a.query || a.name || "";
+      else if (r.proposal) what = r.proposal.command.join(" ");
+      else if (r.command) what = r.command.join(" ");
+      return h("div", { class: "row" },
+        h("span", { class: "t" }, r.ts.slice(11, 19)),
+        h("span", { class: "who" }, WHO[r.actor] || r.actor),
+        h("span", { class: `act ${r.status || ""}` }, r.action + (r.status && r.status !== "ok" ? ` (${r.status})` : "")),
+        h("span", { class: "what", title: what }, what, r.why ? h("small", {}, r.why) : null));
+    }));
+  }
+  load();
+  return { onopen: load };
+}
+
+// ---------- 앱: 도구(카탈로그) ----------
+function makeTools(body, initial) {
+  const input = h("input", { placeholder: "도구 찾기 (예: disk, 온도, 패키지)", "aria-label": "도구 검색" });
+  const info = h("span", { class: "risk-tag" });
+  const list = h("div", { class: "rows" });
+  body.append(h("div", { class: "toolbar" }, input, info), list);
+  let t;
+  input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => search(input.value), 180); });
+  getJSON("/api/catalog/stats").then((s) => { info.textContent = s.tools ? `${s.tools.toLocaleString()}개` : "카탈로그 없음"; });
+  async function search(q) {
+    if (!q.trim()) { list.replaceChildren(h("p", { class: "pane" }, "이 기기에 설치된 프로그램과 서비스를 찾습니다.")); return; }
+    const hits = await getJSON("/api/catalog/search?n=40&q=" + encodeURIComponent(q));
+    list.replaceChildren(...(hits.length ? hits.map(rowEl) : [h("p", { class: "pane" }, "찾는 도구가 없습니다. 영어 키워드로도 찾아보세요.")]));
+  }
+  function rowEl(r) {
+    const row = h("div", { class: "tool-row", tabindex: 0, role: "button" },
+      h("b", {}, r.name), h("span", { class: `risk-tag ${r.risk}` }, RISK_KO[r.risk] || r.risk), h("span", {}, r.summary));
+    const toggle = async () => {
+      if (row.nextSibling?.classList?.contains("tool-detail")) { row.nextSibling.remove(); return; }
+      const d = await getJSON("/api/catalog/show?name=" + encodeURIComponent(r.name));
+      row.after(h("div", { class: "tool-detail" },
+        h("div", {}, `${d.kind === "binary" ? "프로그램" : "서비스"}${d.package ? `, 패키지 ${d.package}` : ""}, 출처 ${(d.sources || []).join(", ")}`),
+        d.description && d.description !== d.summary ? h("div", {}, d.description) : null,
+        d.usage ? h("pre", {}, d.usage) : null,
+        h("button", { class: "btn ghost", style: "margin-top:10px", onclick: () => openApp("chat").ask(`${r.name}는 이 기기에서 어떻게 쓰고 있어?`) }, "궬에게 이 도구 묻기")));
+    };
+    row.addEventListener("click", toggle);
+    row.addEventListener("keydown", (e) => e.key === "Enter" && toggle());
+    return row;
+  }
+  const onopen = (q) => { if (q) { input.value = q; search(q); } input.focus(); };
+  onopen(initial);
+  if (!initial) search("");
+  return { onopen };
+}
+
+// ---------- 런처 ----------
+const launcher = $("#launcher"), launchInput = $("#launch-input"), hitsEl = $("#launch-hits");
+function openLauncher() {
+  launcher.hidden = false;
+  $("#launcher-btn").setAttribute("aria-expanded", "true");
+  launchInput.value = ""; renderHits([], "");
+  launchInput.focus();
+}
+function closeLauncher() { launcher.hidden = true; $("#launcher-btn").setAttribute("aria-expanded", "false"); }
+$("#launcher-btn").addEventListener("click", () => (launcher.hidden ? openLauncher() : closeLauncher()));
+$("#app-grid").append(...Object.entries(APPS).map(([id, a]) =>
+  h("button", { class: "app-tile", onclick: () => openApp(id) }, h("i", {}, svgUse(a.icon)), a.title)));
+function renderHits(hits, q) {
+  hitsEl.replaceChildren();
+  if (!q) return;
+  hitsEl.append(h("button", { class: "hit ask sel", onclick: () => openApp("chat").ask(q) }, h("b", {}, "궬에게 묻기"), h("span", {}, q)));
+  for (const r of hits.slice(0, 6)) hitsEl.append(h("button", { class: "hit", onclick: () => openApp("tools", r.name) }, h("b", {}, r.name), h("span", {}, r.summary)));
+}
+let lt;
+launchInput.addEventListener("input", () => {
+  const q = launchInput.value;
+  renderHits([], q);
+  clearTimeout(lt);
+  lt = setTimeout(async () => { if (q.trim()) renderHits(await getJSON("/api/catalog/search?n=6&q=" + encodeURIComponent(q)), q); }, 160);
+});
+$("#launch-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = launchInput.value.trim();
+  if (q) openApp("chat").ask(q);
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey && e.code === "Space") || e.key === "Meta") { e.preventDefault(); launcher.hidden ? openLauncher() : closeLauncher(); }
+  if (e.key === "Escape" && !launcher.hidden) closeLauncher();
+});
+$("#desktop").addEventListener("pointerdown", (e) => { if (e.target.id === "desktop" || e.target.id === "windows") closeLauncher(); });
+
+// ---------- 시계 ----------
+function tick() {
+  const d = new Date();
+  $("#clock").textContent = d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  $("#clock").title = d.toLocaleDateString("ko-KR", { dateStyle: "full" });
+}
+tick(); setInterval(tick, 15000);
+
+renderVoiceToggle();
+renderShelf();
+if (!TOKEN) toast("화면 토큰이 없습니다. 터미널에서 ghell gui 로 여세요.");
+else openApp("chat");
