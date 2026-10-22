@@ -855,13 +855,31 @@ $("#desktop").addEventListener("pointerdown", (e) => { if (e.target.id === "desk
 // ---------- 트레이: 쓰는 모델·오늘 비용 ----------
 const MODEL_LABEL = { "claude-opus-5-5[1m]": "Opus 5.5", "claude-sonnet-5": "Sonnet 5", "claude-haiku-4-5-20251001": "Haiku 4.5" };
 function modelLabel(id) { return MODEL_LABEL[id] || id?.replace(/^claude-/, "").replace(/\[1m\]$/, "") || ""; }
+// 구독 한도: 5시간 창과 주간 창의 '남은 비율'과 초기화까지 남은 시간. 값은 claude가 답할 때마다 알려 준다.
+function fmtReset(epoch) {
+  const m = Math.max(0, Math.round((epoch * 1000 - Date.now()) / 60000));
+  if (m >= 1440) return `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간`;
+  if (m >= 60) return `${Math.floor(m / 60)}시간 ${m % 60}분`;
+  return `${m}분`;
+}
+function leftPct(w) {  // 초기화 시각이 지났으면 새 창이므로 100% 남음
+  if (!w) return null;
+  if (w.resetsAt && w.resetsAt * 1000 <= Date.now()) return 100;
+  return Math.max(0, Math.round((1 - w.utilization) * 100));
+}
 async function refreshUsage() {
   try {
     const u = await getJSON("/api/usage");
     const el = $("#tray-model");
-    if (!u.model) { el.replaceChildren(); el.title = "궬이 아직 오늘 답한 적이 없습니다."; return; }
-    el.replaceChildren(h("span", { class: "dot" }), `${modelLabel(u.model)} · $${u.cost_usd.toFixed(3)}`);
-    el.title = `오늘 ${u.answers}번 답함, 마지막 모델 ${modelLabel(u.model)}, 합산 비용 $${u.cost_usd.toFixed(4)}(터미널 ask 포함)`;
+    const L = u.limits || {};
+    const parts = [["five_hour", "5시간"], ["seven_day", "주간"]]
+      .map(([k, label]) => [label, leftPct(L[k]), L[k]]).filter(([, p]) => p != null);
+    if (!parts.length && !u.model) { el.replaceChildren(); el.title = "궬이 아직 오늘 답한 적이 없습니다."; return; }
+    const short = parts.length ? parts.map(([label, p]) => `${label} ${p}%`).join(" · ") : `$${u.cost_usd.toFixed(3)}`;
+    el.replaceChildren(h("span", { class: "dot" }), u.model ? `${modelLabel(u.model)} · ${short}` : short);
+    const lines = parts.map(([label, p, w]) => `${label} 한도 ${p}% 남음` + (w.resetsAt && w.resetsAt * 1000 > Date.now() ? `, ${fmtReset(w.resetsAt)} 뒤 초기화` : ""));
+    el.title = [...lines, u.model ? `오늘 ${u.answers}번 답함, 마지막 모델 ${modelLabel(u.model)}, 환산 비용 $${u.cost_usd.toFixed(4)}` : ""].filter(Boolean).join("\n")
+      || "아직 한도 정보를 받지 못했습니다.";
   } catch {}
 }
 refreshUsage();

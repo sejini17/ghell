@@ -175,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/log":
             return self._send(200, logbook.read(q.get("day"), q.get("session"))[-int(q.get("n", 80)):])
         if u.path == "/api/usage":
-            return self._send(200, logbook.usage_today())
+            return self._send(200, {**logbook.usage_today(), "limits": brain.load_limits()})
         if u.path == "/api/catalog/search":
             return self._send(200, catalog.search(q.get("q", ""), q.get("kind") or None, int(q.get("n", 20))))
         if u.path == "/api/catalog/show":

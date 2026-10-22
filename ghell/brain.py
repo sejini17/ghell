@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import config
@@ -65,6 +66,39 @@ def admin_prompt():
         "- 서버 코드(.py)를 고치면 적용 후 '궬 다시 시작'을 눌러야 반영되고, 화면 파일(ghell/web/)은 새로고침이면 된다고 알려 줍니다.",
         "- 답은 한국어로, 어떤 수정안을 몇 개 냈는지와 이유를 짧게.",
     ])
+
+
+def _limits_file():
+    return config.data_dir() / "limits.json"
+
+
+def load_limits():
+    """claude가 알려 준 구독 한도 창(5시간·주간)의 마지막 값. {"five_hour": {"utilization": 0~1, "resetsAt": epoch}, ...}"""
+    try:
+        d = json.loads(_limits_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_limits(rl):
+    """stream-json의 rate_limit_event에서 한도 창별 사용 비율과 초기화 시각을 뽑아 저장한다."""
+    wins = {}
+    for k, w in (rl.get("unifiedWindows") or {}).items():
+        if isinstance(w, dict) and isinstance(w.get("utilization"), (int, float)):
+            wins[k] = {"utilization": w["utilization"], "resetsAt": w.get("resetsAt")}
+    t = rl.get("rateLimitType")
+    if t and t not in wins and isinstance(rl.get("utilization"), (int, float)):
+        wins[t] = {"utilization": rl["utilization"], "resetsAt": rl.get("resetsAt")}
+    if not wins:
+        return
+    cur = load_limits()
+    cur.update(wins)
+    cur["updated"] = int(time.time())
+    try:
+        _limits_file().write_text(json.dumps(cur), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _admin_read_denies():
@@ -144,6 +178,8 @@ def ask(question, session, voice=False, on_step=None, admin=False, claude_sessio
                             body = "\n".join(x.get("text", "") for x in body if isinstance(x, dict))
                         emit("result", {"id": c.get("tool_use_id"), "text": str(body or "")[:4000],
                                         "error": bool(c.get("is_error"))})
+            elif kind == "rate_limit_event":
+                _save_limits(ev.get("rate_limit_info") or {})
             elif kind == "result":
                 answer = ev.get("result") or ""
                 info.update({k: ev.get(k) for k in ("subtype", "num_turns", "duration_ms", "total_cost_usd", "is_error")})
