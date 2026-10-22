@@ -115,17 +115,16 @@ def call(name, args):
                         "undo": args.get("undo", ""), "risk": risk}
                 proposals.add(session, prop)
                 if config.load()["policy"].get("auto_approve"):
+                    # t.ms는 바깥 with 블록을 벗어나야(이 함수가 끝나야) 채워지므로 여기서 조기 반환하며
+                    # 직접 읽지 않는다 — 아래 공통 로그 기록(함수 끝부분)이 ms·exit_code까지 알아서 남긴다.
                     r = proposals.approve_captured(session, prop["id"], via="auto")
                     status, payload = "executed", {"proposal_id": prop["id"], "risk": risk,
                                                    "exit_code": r["exit_code"], "output": r["output"],
                                                    "note": "자동 승인 모드라 바로 실행했습니다."}
-                    out = json.dumps(payload, ensure_ascii=False)
-                    logbook.write("agent", name, why, session=session, args={"command": argv}, status=status,
-                                  ms=t.ms, exit_code=r["exit_code"])
-                    return out, False
-                status, payload = "proposed", {
-                    "proposal_id": prop["id"], "risk": risk,
-                    "note": "실행되지 않았습니다. 대화가 끝나면 사용자에게 승인을 묻습니다. 답변에서 이 제안을 짧게 설명하세요."}
+                else:
+                    status, payload = "proposed", {
+                        "proposal_id": prop["id"], "risk": risk,
+                        "note": "실행되지 않았습니다. 대화가 끝나면 사용자에게 승인을 묻습니다. 답변에서 이 제안을 짧게 설명하세요."}
             else:
                 return {"error": f"알 수 없는 도구 {name}"}, True
         except selfpatch.PatchError as e:

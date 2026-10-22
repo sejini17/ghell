@@ -25,6 +25,7 @@ max_turns = 12
 [policy]
 deny_paths = ["~/.ssh", "~/.gnupg", "~/.claude", "~/.config/ghell", "~/.local/share/keyrings", "~/.mozilla", "~/.config/google-chrome", "~/.config/chromium", "/etc/shadow", "/etc/gshadow", "/etc/sudoers"]
 deny_names = [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "*credentials*", "*secret*", "*token*", "*.kdbx", "*sessions.json"]
+auto_approve = false
 timeout = 20
 max_output = 20000
 log_output_chars = 400
